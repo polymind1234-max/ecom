@@ -1,0 +1,491 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public non-PII marketplace profile for buyers and sellers",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 120 },
+        "memberSince": { "type": "string", "maxLength": 40 },
+        "feedbackScore": { "type": "number" },
+        "positivePercent": { "type": "number" },
+        "itemsSold": { "type": "number" },
+        "shopName": { "type": "string", "maxLength": 80 },
+        "shopTagline": { "type": "string", "maxLength": 160 },
+        "shopBio": { "type": "string", "maxLength": 800 },
+        "primaryCategory": { "type": "string", "maxLength": 40 },
+        "shopPhone": { "type": "string", "maxLength": 32 },
+        "shopWhatsapp": { "type": "string", "maxLength": 32 },
+        "shopEmail": { "type": "string", "maxLength": 160 },
+        "shopAddress": { "type": "string", "maxLength": 200 },
+        "pickupStationId": { "type": "string", "maxLength": 64 },
+        "returnPolicy": { "type": "string", "maxLength": 240 },
+        "businessHours": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII, cart, payout ledger, terms acceptance, and alert preferences",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "whatsapp": { "type": "string", "maxLength": 32 },
+        "notificationChannel": { "type": "string", "enum": ["both", "email", "phone"] },
+        "pushNotificationsEnabled": { "type": "boolean" },
+        "termsAcceptedVersion": { "type": "string", "maxLength": 48 },
+        "termsAcceptedAt": { "type": "number" },
+        "availablePayoutBalance": { "type": "number" },
+        "totalWithdrawnToBank": { "type": "number" },
+        "bankAccountMasked": { "type": "object" },
+        "cartItems": { "type": "array", "items": { "type": "object" } },
+        "recentlyViewedIds": { "type": "array", "items": { "type": "string" } },
+        "appOpenCount": { "type": "number" },
+        "lastOpenedAt": { "type": "number" },
+        "lastLoginAt": { "type": "number" },
+        "lastSeenAt": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "ListingDoc": {
+      "title": "ListingDoc",
+      "description": "Public product listing synchronized from ecom across all devices (no PII)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "sellerShopName": { "type": "string", "maxLength": 80 },
+        "sellerShopTagline": { "type": "string", "maxLength": 160 },
+        "sellerPhone": { "type": "string", "maxLength": 32 },
+        "sellerWhatsapp": { "type": "string", "maxLength": 32 },
+        "sellerEmail": { "type": "string", "maxLength": 160 },
+        "returnsPolicy": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "electronics", "phones", "computing", "cameras", "watches",
+            "bags", "beauty", "furniture", "kids", "instruments",
+            "books", "sports", "tools", "motors", "collectibles"
+          ]
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["New", "Open box", "Certified Refurbished", "Pre-owned", "Vintage"]
+        },
+        "itemCode": { "type": "string", "maxLength": 32 },
+        "format": { "type": "string", "enum": ["auction", "buy_it_now", "both"] },
+        "acceptsOffers": { "type": "boolean" },
+        "allowsLocalPickup": { "type": "boolean" },
+        "deliveryMethods": { "type": "array", "items": { "type": "string" } },
+        "pickupCity": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "price": { "type": "number" },
+        "startingBid": { "type": "number" },
+        "currentBid": { "type": "number" },
+        "buyItNowPrice": { "type": "number" },
+        "bidCount": { "type": "number" },
+        "highBidderId": { "type": "string", "maxLength": 128 },
+        "highBidderName": { "type": "string", "maxLength": 80 },
+        "watcherIds": { "type": "array", "items": { "type": "string" } },
+        "choices": { "type": "array", "items": { "type": "object" } },
+        "specifics": { "type": "object" },
+        "bids": { "type": "array", "items": { "type": "object" } },
+        "stock": { "type": "number" },
+        "soldCount": { "type": "number" },
+        "shippingCost": { "type": "number" },
+        "shippingService": { "type": "string", "maxLength": 200 },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "videoUrl": { "type": "string", "maxLength": 600 },
+        "endsAt": { "type": "number" },
+        "upc": { "type": "string", "maxLength": 32 },
+        "ean": { "type": "string", "maxLength": 32 },
+        "isbn": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "ended", "sold", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerUid", "sellerName", "title", "category", "format", "price", "stock", "status", "createdAt", "updatedAt"]
+    },
+    "OrderDoc": {
+      "title": "OrderDoc",
+      "description": "Escrow, station-to-station logistics, and PoD order record restricted to buyer and seller (no PIN stored here)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 80 },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "maxLength": 160 },
+        "itemImage": { "type": "string", "maxLength": 600 },
+        "quantity": { "type": "number" },
+        "trackingNumber": { "type": "string", "maxLength": 48 },
+        "pickupCode": { "type": "string", "maxLength": 32 },
+        "total": { "type": "number" },
+        "tollFeeAmount": { "type": "number" },
+        "tollFeeRate": { "type": "number" },
+        "sellerNetPayout": { "type": "number" },
+        "escrowStatus": { "type": "string", "enum": ["HELD_IN_ESCROW", "RELEASED_TO_SELLER", "REFUNDED"] },
+        "fulfillmentMethod": { "type": "string", "enum": ["pickup_station", "door_delivery", "pickup", "courier", "delivery", "shipping"] },
+        "pickupStationId": { "type": "string", "maxLength": 64 },
+        "pickupStationName": { "type": "string", "maxLength": 120 },
+        "pickupStationAddress": { "type": "string", "maxLength": 240 },
+        "dropOffStationId": { "type": "string", "maxLength": 64 },
+        "dropOffStationCode": { "type": "string", "maxLength": 32 },
+        "dropOffStationName": { "type": "string", "maxLength": 120 },
+        "dropOffStationAddress": { "type": "string", "maxLength": 240 },
+        "packedPhotoUrl": { "type": "string", "maxLength": 600 },
+        "receiptPhotoUrl": { "type": "string", "maxLength": 600 },
+        "courierReceiptRef": { "type": "string", "maxLength": 64 },
+        "waybillBarcode": { "type": "string", "maxLength": 64 },
+        "logisticsMode": { "type": "string", "enum": ["partner_api", "agent_dropoff"] },
+        "logisticsMilestone": {
+          "type": "string",
+          "enum": ["At Drop-off Station", "In Transit", "Ready at Pick-up Station"]
+        },
+        "paymentType": { "type": "string", "enum": ["mpesa", "pay_on_delivery", "card"] },
+        "paymentStatus": { "type": "string", "enum": ["PENDING_PIN", "PAID_ESCROW", "FAILED"] },
+        "mpesaReceipt": { "type": "string", "maxLength": 48 },
+        "checkoutRequestId": { "type": "string", "maxLength": 96 },
+        "upfrontDeliveryFeePaid": { "type": "number" },
+        "remainingDueOnDelivery": { "type": "number" },
+        "podBalanceConfirmed": { "type": "boolean" },
+        "deliveryPinLocked": { "type": "boolean" },
+        "paymentLocation": { "type": "string", "maxLength": 300 },
+        "notificationChannel": { "type": "string", "enum": ["both", "email", "phone"] },
+        "ownershipRecordId": { "type": "string", "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Order Placed", "Confirmed & Packed", "Dropped at Station",
+            "At Drop-off Station", "In Transit", "Shipped to Hub",
+            "Ready at Pick-up Station", "Ready at Pickup Station",
+            "Out for Delivery", "Delivered · Paid",
+            "Cancelled · Refunded", "Held safely", "Ready for Pickup", "Sent by Courier"
+          ]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerUid", "sellerUid", "listingId", "total", "tollFeeAmount", "sellerNetPayout", "escrowStatus", "status", "createdAt", "updatedAt"]
+    },
+    "OrderBuyerPin": {
+      "title": "OrderBuyerPin",
+      "description": "Buyer-only 4-digit delivery verification security code isolated from sellers",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deliverySecurityCode": { "type": "string", "minLength": 4, "maxLength": 8 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "buyerUid", "deliverySecurityCode", "createdAt"]
+    },
+    "OwnershipRecordDoc": {
+      "title": "OwnershipRecordDoc",
+      "description": "Verified item ownership certificate generated on handover completion",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "itemImage": { "type": "string", "maxLength": 600 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerName": { "type": "string", "maxLength": 80 },
+        "sellerName": { "type": "string", "maxLength": 80 },
+        "pricePaid": { "type": "number" },
+        "pickupStationName": { "type": "string", "maxLength": 120 },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "listingId", "itemTitle", "buyerUid", "sellerUid", "buyerName", "pricePaid", "verifiedAt"]
+    },
+    "OfferDoc": {
+      "title": "OfferDoc",
+      "description": "Price negotiation offer between buyer and seller",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingTitle": { "type": "string", "maxLength": 160 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 80 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "counterAmount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "countered"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "listingId", "buyerUid", "sellerUid", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "OrderRequestDoc": {
+      "title": "OrderRequestDoc",
+      "description": "Buyer order availability confirmation request sent to seller prior to payment",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingTitle": { "type": "string", "maxLength": 160 },
+        "listingImage": { "type": "string", "maxLength": 600 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 80 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 80 },
+        "selectedChoices": { "type": "object" },
+        "unitPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "available", "unavailable", "paid", "cancelled"] },
+        "sellerNote": { "type": "string", "maxLength": 300 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "listingId", "buyerUid", "sellerUid", "unitPrice", "quantity", "status", "createdAt", "updatedAt"]
+    },
+    "ChatMessageDoc": {
+      "title": "ChatMessageDoc",
+      "description": "Buyer-to-seller direct message scoped by listing",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingTitle": { "type": "string", "maxLength": 160 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "recipientName": { "type": "string", "maxLength": 80 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadId", "listingId", "senderUid", "recipientUid", "body", "read", "createdAt"]
+    },
+    "ReviewDoc": {
+      "title": "ReviewDoc",
+      "description": "Verified buyer feedback on a seller listing",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 80 },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "listingTitle": { "type": "string", "maxLength": 160 },
+        "rating": { "type": "string", "enum": ["positive", "neutral", "negative"] },
+        "comment": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["published"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerUid", "buyerUid", "listingId", "rating", "comment", "status", "createdAt"]
+    },
+    "SellerWithdrawalDoc": {
+      "title": "SellerWithdrawalDoc",
+      "description": "Owner-restricted bank payout withdrawal history record (masked last4 only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "bankName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "accountLast4": { "type": "string", "minLength": 4, "maxLength": 4 },
+        "accountHolderName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "currency": { "type": "string", "enum": ["KES", "USD"] },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["processing", "completed"] },
+        "referenceCode": { "type": "string", "minLength": 4, "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "bankName", "accountLast4", "accountHolderName", "currency", "amount", "status", "referenceCode", "createdAt"]
+    },
+    "PushSubscriptionDoc": {
+      "title": "PushSubscriptionDoc",
+      "description": "Owner-restricted Web Push device registration metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "endpoint": { "type": "string", "minLength": 8, "maxLength": 600 },
+        "userAgent": { "type": "string", "maxLength": 200 },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "endpoint", "enabled", "createdAt", "updatedAt"]
+    },
+    "SupportTicketDoc": {
+      "title": "SupportTicketDoc",
+      "description": "Customer Care support request routed to polymind1234@gmail.com",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "orderId": { "type": "string", "maxLength": 48 },
+        "category": { "type": "string", "enum": ["order_delivery", "payment_mpesa", "pickup_station", "item_dispute", "account_security", "general"] },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 8, "maxLength": 2000 },
+        "careEmail": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "name", "email", "category", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "ScamReportDoc": {
+      "title": "ScamReportDoc",
+      "description": "User-submitted scam, phishing, or counterfeit report for developer moderation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reporterEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "targetType": { "type": "string", "enum": ["listing", "message", "user"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetTitle": { "type": "string", "maxLength": 140 },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "off_platform_payment",
+            "phishing_link",
+            "pin_harvesting",
+            "counterfeit_or_fake",
+            "spam_or_flood",
+            "suspicious_pricing",
+            "other"
+          ]
+        },
+        "details": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "actionTaken": { "type": "string", "maxLength": 200 },
+        "reviewedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "reporterName", "reporterEmail", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "UserReminderDoc": {
+      "title": "UserReminderDoc",
+      "description": "Developer-sent re-open app reminder message delivered to a user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "channel": { "type": "string", "enum": ["both", "email", "phone"] },
+        "sentBy": { "type": "string", "maxLength": 160 },
+        "readAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userUid", "userEmail", "title", "message", "channel", "sentBy", "createdAt"]
+    },
+    "ConnectionCheck": {
+      "title": "ConnectionCheck",
+      "description": "Read-only connection verification document",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/users_public/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public non-PII user display & shop profiles"
+    },
+    "/users_private/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only private contact details, cart, payout balances, terms, and alert flags"
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/ListingDoc" },
+      "description": "Public cross-device marketplace listings with shop info, variants, and bids"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderDoc" },
+      "description": "Escrow-protected station-to-station orders accessible only to buyer and seller"
+    },
+    "/orders/{orderId}/buyer_pin/{pinDocId}": {
+      "schema": { "$ref": "#/entities/OrderBuyerPin" },
+      "description": "Buyer-only 4-digit delivery verification security code"
+    },
+    "/ownership_records/{recordId}": {
+      "schema": { "$ref": "#/entities/OwnershipRecordDoc" },
+      "description": "Verified item ownership certificates accessible to participating buyer and seller"
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/OfferDoc" },
+      "description": "Buyer-seller price negotiation offers"
+    },
+    "/order_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/OrderRequestDoc" },
+      "description": "Order availability requests between buyer and seller"
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageDoc" },
+      "description": "Direct buyer-seller chat messages"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewDoc" },
+      "description": "Verified buyer feedback entries"
+    },
+    "/seller_withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/SellerWithdrawalDoc" },
+      "description": "Seller bank payout withdrawal records restricted to owner and admins"
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscriptionDoc" },
+      "description": "Browser Web Push registration metadata restricted to owner and admins"
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicketDoc" },
+      "description": "Customer care tickets restricted to owner and admins"
+    },
+    "/scam_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ScamReportDoc" },
+      "description": "Scam, phishing, and spam reports restricted to reporter and developer admins"
+    },
+    "/user_reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/UserReminderDoc" },
+      "description": "Developer re-open app reminders restricted to recipient and developer admins"
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionCheck" },
+      "description": "Firestore SDK startup connectivity check path"
+    }
+  }
+}

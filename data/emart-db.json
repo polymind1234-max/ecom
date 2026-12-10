@@ -1,0 +1,28 @@
+{
+  "users": [],
+  "listings": [],
+  "maxBids": {},
+  "offers": [],
+  "orderRequests": [],
+  "orders": [],
+  "ownershipRecords": [],
+  "bankWithdrawals": [],
+  "mpesaPayments": [],
+  "emailLogs": [],
+  "messages": [],
+  "feedback": [],
+  "supportTickets": [],
+  "scamReports": [],
+  "securityEvents": [],
+  "userReminders": [],
+  "mediaBlobs": {},
+  "totalAppOpens": 0,
+  "resetAt": 1796841676753,
+  "treasury": {
+    "balance": 0,
+    "escrowHeldTotal": 0,
+    "totalReleasedToSellers": 0,
+    "tollFeeRate": 0.052,
+    "transactions": []
+  }
+}

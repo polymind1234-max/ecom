@@ -1,0 +1,8 @@
+{
+  "name": "emart",
+  "description": "Real-time marketplace for live auctions, Buy It Now shopping, and instant buyer-seller messaging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
