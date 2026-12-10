@@ -39,6 +39,10 @@ import type {
   SecurityEventEntry,
   SellerBankAccountMasked,
   ShopProfile,
+  StoreCategory,
+  StorePromotion,
+  StorefrontCampaign,
+  StorefrontLayoutTheme,
   StoredPushSubscription,
   SupportTicket,
   SupportTicketCategory,
@@ -46,6 +50,13 @@ import type {
   UserPublic,
   UserReminderMessage,
 } from '../src/types.ts';
+import {
+  scoreCassiniListing,
+  findMatchingShops,
+} from '../src/utils/cassini.ts';
+import {
+  calculatePromotionalCartTotals,
+} from '../src/utils/promotions.ts';
 import {
   CUSTOMER_CARE_EMAIL,
   PICKUP_STATIONS,
@@ -86,6 +97,7 @@ export interface PendingOrderPayload {
   notificationChannel?: NotificationChannel;
   shippingAddress: Order['shippingAddress'];
   paymentMethod: string;
+  promoCode?: string;
   orderRequestId?: string;
   pickupSchedule?: {
     scheduledDate: string;
@@ -124,6 +136,7 @@ interface DatabaseSchema {
   securityEvents: SecurityEventEntry[];
   userReminders: UserReminderMessage[];
   pushSubscriptions: StoredPushSubscription[];
+  shopFollowers: Record<string, string[]>;
   vapidKeys?: {
     publicKey: string;
     privateKey: string;
@@ -157,6 +170,7 @@ function createEmptyDatabase(): DatabaseSchema {
     securityEvents: [],
     userReminders: [],
     pushSubscriptions: [],
+    shopFollowers: {},
     mediaBlobs: {},
     totalAppOpens: 0,
     resetAt: Date.now(),
@@ -222,7 +236,8 @@ class MarketplaceStore {
     const specText = Object.entries(lst.specifics || {})
       .map(([k, v]) => `${k} ${v}`)
       .join(' ');
-    return `${lst.title} ${lst.subtitle} ${lst.description} ${lst.sellerName} ${lst.location} ${lst.pickupCity || ''} ${lst.category} ${lst.condition} ${codes} ${choiceText} ${specText}`.toLowerCase();
+    const shopText = `${lst.sellerShopName || ''} ${lst.sellerShopTagline || ''}`;
+    return `${lst.title} ${lst.subtitle} ${lst.description} ${lst.sellerName} ${shopText} ${lst.location} ${lst.pickupCity || ''} ${lst.category} ${lst.condition} ${codes} ${choiceText} ${specText}`.toLowerCase();
   }
 
   private indexListing(lst: Listing): void {
@@ -301,6 +316,10 @@ class MarketplaceStore {
             securityEvents: parsed.securityEvents ?? [],
             userReminders: parsed.userReminders ?? [],
             pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+            shopFollowers:
+              parsed.shopFollowers && typeof parsed.shopFollowers === 'object'
+                ? parsed.shopFollowers
+                : {},
             vapidKeys: parsed.vapidKeys,
             mediaBlobs: parsed.mediaBlobs ?? {},
             totalAppOpens: typeof parsed.totalAppOpens === 'number' ? parsed.totalAppOpens : 0,
@@ -398,8 +417,13 @@ class MarketplaceStore {
           updatedAt: bankAccount.updatedAt,
         }
       : undefined;
+    const followerCount = (this.db.shopFollowers?.[u.id] || []).length;
+    const shopProfile = pub.shopProfile
+      ? { ...pub.shopProfile, followerCount }
+      : undefined;
     return {
       ...pub,
+      shopProfile,
       availablePayoutBalance:
         typeof pub.availablePayoutBalance === 'number' ? pub.availablePayoutBalance : 0,
       totalWithdrawnToBank:
@@ -419,6 +443,39 @@ class MarketplaceStore {
       totalWithdrawnToBank: 0,
       bankAccountMasked: undefined,
     };
+  }
+
+  public findShopUser(idOrSlug: string): StoredUser | undefined {
+    const clean = idOrSlug.trim().toLowerCase();
+    if (!clean) return undefined;
+    return this.db.users.find(
+      (u) =>
+        u.id.toLowerCase() === clean ||
+        (u.firebaseUid && u.firebaseUid.toLowerCase() === clean) ||
+        u.username.toLowerCase() === clean ||
+        (u.shopProfile?.shopSlug && u.shopProfile.shopSlug.toLowerCase() === clean)
+    );
+  }
+
+  public buildPublicShopMap(): Record<string, UserPublic> {
+    const map: Record<string, UserPublic> = {};
+    for (const u of this.db.users) {
+      const pub = this.toStorefrontSellerProfile(u);
+      map[u.id] = pub;
+      if (u.firebaseUid) map[u.firebaseUid] = pub;
+      if (u.shopProfile?.shopSlug) map[u.shopProfile.shopSlug] = pub;
+    }
+    return map;
+  }
+
+  public getPublicStorefrontsList(): UserPublic[] {
+    return this.db.users
+      .filter(
+        (u) =>
+          Boolean(u.shopProfile?.shopName) ||
+          this.db.listings.some((l) => l.sellerId === u.id && l.status === 'active')
+      )
+      .map((u) => this.toStorefrontSellerProfile(u));
   }
 
   public recordAppOpen(userId?: string): { totalAppOpens: number; user?: UserPublic } {
@@ -758,25 +815,122 @@ class MarketplaceStore {
 
     const now = Date.now();
     const slugSource = updates.shopSlug?.trim() || cleanShopName;
+    const prev = user.shopProfile;
     const cleanSlug = slugSource
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 48);
 
+    const ALLOWED_THEMES: StorefrontLayoutTheme[] = [
+      'classic_grid',
+      'editorial_showcase',
+      'boutique_minimal',
+    ];
+    const nextTheme: StorefrontLayoutTheme =
+      updates.layoutTheme && ALLOWED_THEMES.includes(updates.layoutTheme)
+        ? updates.layoutTheme
+        : prev?.layoutTheme || 'classic_grid';
+
+    const ALLOWED_SECTIONS = new Set(['featured', 'promotions', 'categories', 'catalog']);
+    const nextSectionOrder: ('featured' | 'promotions' | 'categories' | 'catalog')[] =
+      Array.isArray(updates.sectionOrder) && updates.sectionOrder.length > 0
+        ? Array.from(
+            new Set(
+              updates.sectionOrder.filter((s): s is 'featured' | 'promotions' | 'categories' | 'catalog' =>
+                ALLOWED_SECTIONS.has(s)
+              )
+            )
+          )
+        : prev?.sectionOrder || ['featured', 'promotions', 'categories', 'catalog'];
+
+    let nextStoreCategories: StoreCategory[] | undefined = prev?.storeCategories;
+    if (Array.isArray(updates.storeCategories)) {
+      const seenCatIds = new Set<string>();
+      nextStoreCategories = updates.storeCategories
+        .slice(0, 12)
+        .map((cat, idx) => {
+          const cleanName = String(cat?.name || '').trim().slice(0, 48);
+          if (!cleanName) return null;
+          let cid = String(cat?.id || '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, '-')
+            .slice(0, 40);
+          if (!cid || seenCatIds.has(cid)) {
+            cid = `cat-${idx + 1}-${crypto.randomBytes(2).toString('hex')}`;
+          }
+          seenCatIds.add(cid);
+          return {
+            id: cid,
+            name: cleanName,
+            description: String(cat?.description || '').trim().slice(0, 140) || undefined,
+            sortOrder: typeof cat?.sortOrder === 'number' ? cat.sortOrder : idx,
+          } as StoreCategory;
+        })
+        .filter((c): c is StoreCategory => Boolean(c));
+    }
+
+    const sellerListingIds = new Set(
+      this.db.listings.filter((l) => l.sellerId === user.id).map((l) => l.id)
+    );
+    const nextFeaturedIds: string[] | undefined = Array.isArray(updates.featuredListingIds)
+      ? Array.from(
+          new Set(
+            updates.featuredListingIds
+              .map((id) => String(id || '').trim())
+              .filter((id) => sellerListingIds.has(id))
+          )
+        ).slice(0, 8)
+      : prev?.featuredListingIds;
+
+    const cleanHex = (raw?: string): string | undefined => {
+      const val = (raw || '').trim();
+      return /^#[0-9a-fA-F]{6}$/.test(val) ? val.toLowerCase() : undefined;
+    };
+
     const nextProfile: ShopProfile = {
       shopName: cleanShopName,
       shopSlug: cleanSlug || undefined,
-      shopTagline: (updates.shopTagline ?? user.shopProfile?.shopTagline ?? '').trim().slice(0, 160),
-      shopBio: (updates.shopBio ?? user.shopProfile?.shopBio ?? '').trim().slice(0, 800),
-      primaryCategory: updates.primaryCategory ?? user.shopProfile?.primaryCategory ?? 'multi',
-      shopPhone: (updates.shopPhone ?? user.shopProfile?.shopPhone ?? user.phone ?? '').trim().slice(0, 32),
-      shopWhatsapp: (updates.shopWhatsapp ?? user.shopProfile?.shopWhatsapp ?? user.whatsapp ?? '').trim().slice(0, 32),
-      shopEmail: (updates.shopEmail ?? user.shopProfile?.shopEmail ?? user.email ?? '').trim().slice(0, 160),
-      shopAddress: (updates.shopAddress ?? user.shopProfile?.shopAddress ?? user.location ?? '').trim().slice(0, 200),
-      pickupStationId: (updates.pickupStationId ?? user.shopProfile?.pickupStationId ?? '').trim().slice(0, 64) || undefined,
-      returnPolicy: (updates.returnPolicy ?? user.shopProfile?.returnPolicy ?? '').trim().slice(0, 240),
-      businessHours: (updates.businessHours ?? user.shopProfile?.businessHours ?? '').trim().slice(0, 120),
+      shopTagline: (updates.shopTagline ?? prev?.shopTagline ?? '').trim().slice(0, 160),
+      shopBio: (updates.shopBio ?? prev?.shopBio ?? '').trim().slice(0, 800),
+      primaryCategory: updates.primaryCategory ?? prev?.primaryCategory ?? 'multi',
+      shopPhone: (updates.shopPhone ?? prev?.shopPhone ?? user.phone ?? '').trim().slice(0, 32),
+      shopWhatsapp: (updates.shopWhatsapp ?? prev?.shopWhatsapp ?? user.whatsapp ?? '').trim().slice(0, 32),
+      shopEmail: (updates.shopEmail ?? prev?.shopEmail ?? user.email ?? '').trim().slice(0, 160),
+      shopAddress: (updates.shopAddress ?? prev?.shopAddress ?? user.location ?? '').trim().slice(0, 200),
+      pickupStationId: (updates.pickupStationId ?? prev?.pickupStationId ?? '').trim().slice(0, 64) || undefined,
+      returnPolicy: (updates.returnPolicy ?? prev?.returnPolicy ?? '').trim().slice(0, 240),
+      businessHours: (updates.businessHours ?? prev?.businessHours ?? '').trim().slice(0, 120),
+      bannerUrl:
+        updates.bannerUrl === ''
+          ? undefined
+          : (updates.bannerUrl ?? prev?.bannerUrl ?? '').trim().slice(0, 600) || undefined,
+      bannerPreset:
+        updates.bannerPreset === ''
+          ? undefined
+          : (updates.bannerPreset ?? prev?.bannerPreset ?? '').trim().slice(0, 60) || undefined,
+      logoUrl:
+        updates.logoUrl === ''
+          ? undefined
+          : (updates.logoUrl ?? prev?.logoUrl ?? '').trim().slice(0, 600) || undefined,
+      accentColor: cleanHex(updates.accentColor) ?? prev?.accentColor ?? '#3665f3',
+      heroHeadline: (updates.heroHeadline ?? prev?.heroHeadline ?? '').trim().slice(0, 140) || undefined,
+      heroSubtitle: (updates.heroSubtitle ?? prev?.heroSubtitle ?? '').trim().slice(0, 260) || undefined,
+      announcementBar:
+        updates.announcementBar === ''
+          ? undefined
+          : (updates.announcementBar ?? prev?.announcementBar ?? '').trim().slice(0, 160) || undefined,
+      layoutTheme: nextTheme,
+      storeCategories: nextStoreCategories,
+      featuredListingIds: nextFeaturedIds,
+      featuredSectionTitle:
+        (updates.featuredSectionTitle ?? prev?.featuredSectionTitle ?? '').trim().slice(0, 80) ||
+        undefined,
+      sectionOrder: nextSectionOrder,
+      promotions: prev?.promotions,
+      campaigns: prev?.campaigns,
+      followerCount: (this.db.shopFollowers?.[user.id] || []).length,
       updatedAt: now,
     };
 
@@ -785,6 +939,7 @@ class MarketplaceStore {
     if (nextProfile.shopWhatsapp) user.whatsapp = nextProfile.shopWhatsapp;
     if (nextProfile.shopAddress) user.location = nextProfile.shopAddress;
 
+    const validCatIds = new Set((nextStoreCategories || []).map((c) => c.id));
     const updatedListings: Listing[] = [];
     for (const lst of this.db.listings) {
       if (lst.sellerId === user.id) {
@@ -794,6 +949,9 @@ class MarketplaceStore {
         if (nextProfile.shopPhone) lst.sellerPhone = nextProfile.shopPhone;
         if (nextProfile.shopWhatsapp) lst.sellerWhatsapp = nextProfile.shopWhatsapp;
         if (nextProfile.shopAddress) lst.location = nextProfile.shopAddress;
+        if (lst.storeCategoryId && nextStoreCategories && !validCatIds.has(lst.storeCategoryId)) {
+          lst.storeCategoryId = undefined;
+        }
         this.indexListing(lst);
         updatedListings.push(lst);
       }
@@ -801,6 +959,214 @@ class MarketplaceStore {
 
     this.scheduleSave();
     return { ok: true, user: this.toPublicUser(user), shopProfile: nextProfile, updatedListings };
+  }
+
+  public updateShopPromotions(
+    userId: string,
+    rawPromos: Partial<StorePromotion>[]
+  ): { ok: true; user: UserPublic; promotions: StorePromotion[] } | { ok: false; error: string } {
+    const user = this.findUserById(userId);
+    if (!user) return { ok: false, error: 'Shop owner account not found.' };
+
+    const now = Date.now();
+    const seenCodes = new Set<string>();
+    const sellerListingIds = new Set(
+      this.db.listings.filter((l) => l.sellerId === user.id).map((l) => l.id)
+    );
+    const storeCatIds = new Set((user.shopProfile?.storeCategories || []).map((c) => c.id));
+    const cleaned: StorePromotion[] = [];
+
+    for (const raw of rawPromos.slice(0, 12)) {
+      const type: StorePromotion['type'] =
+        raw.type === 'coupon' || raw.type === 'multibuy' || raw.type === 'order_threshold'
+          ? raw.type
+          : 'markdown';
+      const title = String(raw.title || '').trim().slice(0, 90);
+      if (title.length < 2) {
+        return { ok: false, error: 'Every promotion needs a short title (at least 2 characters).' };
+      }
+
+      const discountType: 'percent' | 'fixed' = raw.discountType === 'fixed' ? 'fixed' : 'percent';
+      const rawVal = Number(raw.discountValue || 0);
+      if (!Number.isFinite(rawVal) || rawVal <= 0) {
+        return { ok: false, error: `Enter a positive discount value for "${title}".` };
+      }
+      const discountValue =
+        discountType === 'percent'
+          ? Math.max(1, Math.min(85, Math.round(rawVal)))
+          : Math.max(10, Math.min(500_000, Math.round(rawVal)));
+
+      let code: string | undefined;
+      if (type === 'coupon') {
+        code = String(raw.code || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, '')
+          .slice(0, 24);
+        if (code.length < 3) {
+          return { ok: false, error: `Coupon "${title}" needs a code (3+ letters/numbers).` };
+        }
+        if (seenCodes.has(code)) {
+          return { ok: false, error: `Duplicate coupon code "${code}". Codes must be unique.` };
+        }
+        seenCodes.add(code);
+      }
+
+      const targetScope: StorePromotion['targetScope'] =
+        raw.targetScope === 'category' ||
+        raw.targetScope === 'store_category' ||
+        raw.targetScope === 'selected'
+          ? raw.targetScope
+          : 'all';
+
+      const targetStoreCategoryId =
+        targetScope === 'store_category' && raw.targetStoreCategoryId && storeCatIds.has(raw.targetStoreCategoryId)
+          ? raw.targetStoreCategoryId
+          : undefined;
+      const targetListingIds =
+        targetScope === 'selected' && Array.isArray(raw.targetListingIds)
+          ? raw.targetListingIds.filter((id) => sellerListingIds.has(id)).slice(0, 30)
+          : undefined;
+
+      const existingMatch = user.shopProfile?.promotions?.find((p) => p.id === raw.id);
+      cleaned.push({
+        id:
+          typeof raw.id === 'string' && raw.id.trim().length > 0
+            ? raw.id.trim().slice(0, 40)
+            : `prm-${crypto.randomUUID().slice(0, 8)}`,
+        type,
+        title,
+        code,
+        discountType,
+        discountValue,
+        minSpend:
+          typeof raw.minSpend === 'number' && Number.isFinite(raw.minSpend) && raw.minSpend > 0
+            ? Math.round(raw.minSpend)
+            : undefined,
+        minQty:
+          type === 'multibuy'
+            ? Math.max(2, Math.min(50, Math.floor(Number(raw.minQty) || 2)))
+            : undefined,
+        maxDiscount:
+          typeof raw.maxDiscount === 'number' && Number.isFinite(raw.maxDiscount) && raw.maxDiscount > 0
+            ? Math.round(raw.maxDiscount)
+            : undefined,
+        targetScope,
+        targetCategory:
+          targetScope === 'category' && raw.targetCategory ? raw.targetCategory : undefined,
+        targetStoreCategoryId,
+        targetListingIds,
+        startsAt: typeof raw.startsAt === 'number' && raw.startsAt > 0 ? raw.startsAt : undefined,
+        endsAt: typeof raw.endsAt === 'number' && raw.endsAt > 0 ? raw.endsAt : undefined,
+        active: raw.active !== false,
+        usageCount: existingMatch?.usageCount ?? Number(raw.usageCount || 0),
+        createdAt: existingMatch?.createdAt ?? (typeof raw.createdAt === 'number' ? raw.createdAt : now),
+      });
+    }
+
+    if (!user.shopProfile) {
+      user.shopProfile = {
+        shopName: `${user.displayName}'s Shop`,
+        updatedAt: now,
+      };
+    }
+    user.shopProfile.promotions = cleaned;
+    user.shopProfile.updatedAt = now;
+    this.scheduleSave();
+    return { ok: true, user: this.toPublicUser(user), promotions: cleaned };
+  }
+
+  public isFollowingShop(sellerId: string, followerId?: string): boolean {
+    if (!followerId) return false;
+    const seller = this.findShopUser(sellerId);
+    const canonicalId = seller?.id || sellerId;
+    const list = this.db.shopFollowers?.[canonicalId] || [];
+    return list.includes(followerId);
+  }
+
+  public getShopFollowers(sellerId: string): string[] {
+    const seller = this.findShopUser(sellerId);
+    const canonicalId = seller?.id || sellerId;
+    return [...(this.db.shopFollowers?.[canonicalId] || [])];
+  }
+
+  public toggleFollowShop(
+    sellerId: string,
+    followerId: string
+  ):
+    | { ok: true; sellerId: string; isFollowing: boolean; followerCount: number; seller: UserPublic }
+    | { ok: false; error: string } {
+    const seller = this.findShopUser(sellerId);
+    if (!seller) return { ok: false, error: 'Shop not found.' };
+    if (seller.id === followerId) {
+      return { ok: false, error: 'You cannot follow your own shop.' };
+    }
+    if (!this.db.shopFollowers) this.db.shopFollowers = {};
+    const list = this.db.shopFollowers[seller.id] || [];
+    const idx = list.indexOf(followerId);
+    let isFollowing = false;
+    if (idx === -1) {
+      list.push(followerId);
+      isFollowing = true;
+    } else {
+      list.splice(idx, 1);
+      isFollowing = false;
+    }
+    this.db.shopFollowers[seller.id] = list;
+    if (seller.shopProfile) {
+      seller.shopProfile.followerCount = list.length;
+    }
+    this.scheduleSave();
+    return {
+      ok: true,
+      sellerId: seller.id,
+      isFollowing,
+      followerCount: list.length,
+      seller: this.toStorefrontSellerProfile(seller),
+    };
+  }
+
+  public createStorefrontCampaign(
+    userId: string,
+    input: { title: string; message: string; promoCode?: string; featuredListingId?: string }
+  ):
+    | { ok: true; user: UserPublic; campaign: StorefrontCampaign; followerIds: string[] }
+    | { ok: false; error: string } {
+    const user = this.findUserById(userId);
+    if (!user) return { ok: false, error: 'Shop owner account not found.' };
+    const title = (input.title || '').trim().slice(0, 100);
+    const message = (input.message || '').trim().slice(0, 500);
+    if (title.length < 3 || message.length < 8) {
+      return { ok: false, error: 'Campaign headline (3+ chars) and message (8+ chars) are required.' };
+    }
+
+    const followerIds = this.getShopFollowers(user.id);
+    const campaign: StorefrontCampaign = {
+      id: `cmp-${crypto.randomUUID().slice(0, 8)}`,
+      title,
+      message,
+      promoCode: input.promoCode?.trim().toUpperCase().slice(0, 24) || undefined,
+      featuredListingId: input.featuredListingId?.trim().slice(0, 64) || undefined,
+      sentToFollowersCount: followerIds.length,
+      createdAt: Date.now(),
+    };
+
+    if (!user.shopProfile) {
+      user.shopProfile = {
+        shopName: `${user.displayName}'s Shop`,
+        updatedAt: campaign.createdAt,
+      };
+    }
+    const existing = user.shopProfile.campaigns || [];
+    user.shopProfile.campaigns = [campaign, ...existing].slice(0, 15);
+    user.shopProfile.updatedAt = campaign.createdAt;
+    this.scheduleSave();
+    return {
+      ok: true,
+      user: this.toPublicUser(user),
+      campaign,
+      followerIds,
+    };
   }
 
   public updateSellerBankAccount(
@@ -1031,6 +1397,7 @@ class MarketplaceStore {
   public queryListings(options: {
     q?: string;
     category?: string;
+    storeCategoryId?: string;
     conditions?: ItemCondition[];
     format?: 'all' | 'auction' | 'buy_it_now';
     minPrice?: number | null;
@@ -1039,9 +1406,16 @@ class MarketplaceStore {
     freeShippingOnly?: boolean;
     acceptsOffersOnly?: boolean;
     hasVideo?: boolean;
+    promotedOnly?: boolean;
     includeEnded?: boolean;
     sellerId?: string;
-    sort?: 'newly_listed' | 'ending_soonest' | 'price_asc' | 'price_desc' | 'most_bids';
+    sort?:
+      | 'best_match'
+      | 'newly_listed'
+      | 'ending_soonest'
+      | 'price_asc'
+      | 'price_desc'
+      | 'most_bids';
     page?: number;
     limit?: number;
   }): PaginatedListingsResponse {
@@ -1065,6 +1439,9 @@ class MarketplaceStore {
 
     const categoryCounts: Record<string, number> = {};
     const matched: Listing[] = [];
+    const shopMap = this.buildPublicShopMap();
+    const now = Date.now();
+    const effectiveSort = options.sort || 'best_match';
 
     for (const item of this.db.listings) {
       if (item.status === 'suspended') continue;
@@ -1074,6 +1451,8 @@ class MarketplaceStore {
 
       if (!options.includeEnded && item.status !== 'active') continue;
       if (options.sellerId && item.sellerId !== options.sellerId) continue;
+      if (options.storeCategoryId && item.storeCategoryId !== options.storeCategoryId) continue;
+      if (options.promotedOnly && !item.isPromoted) continue;
       if (category && item.category !== category) continue;
 
       if (format === 'auction' && item.format === 'buy_it_now') continue;
@@ -1103,7 +1482,8 @@ class MarketplaceStore {
         const hay = this.searchIndex.get(item.id) ?? this.buildSearchBlob(item);
         let allMatch = true;
         for (const tok of tokens) {
-          if (!hay.includes(tok)) {
+          const alt = tok.length >= 4 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
+          if (!hay.includes(tok) && !hay.includes(alt)) {
             allMatch = false;
             break;
           }
@@ -1118,8 +1498,22 @@ class MarketplaceStore {
       (item.format === 'buy_it_now' ? item.buyItNowPrice ?? item.currentBid : item.currentBid) +
       item.shippingCost;
 
+    const scoreMap = new Map<string, number>();
+    if (effectiveSort === 'best_match') {
+      for (const item of matched) {
+        const shop = shopMap[item.sellerId] || (item.sellerFirebaseUid ? shopMap[item.sellerFirebaseUid] : undefined);
+        const breakdown = scoreCassiniListing(item, shop, options.q || '', now);
+        scoreMap.set(item.id, breakdown.totalScore);
+      }
+    }
+
     matched.sort((a, b) => {
-      switch (options.sort) {
+      switch (effectiveSort) {
+        case 'best_match':
+          return (
+            (scoreMap.get(b.id) || 0) - (scoreMap.get(a.id) || 0) ||
+            b.createdAt - a.createdAt
+          );
         case 'ending_soonest':
           return a.endsAt - b.endsAt;
         case 'price_asc':
@@ -1138,17 +1532,27 @@ class MarketplaceStore {
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const page = Math.max(1, Math.min(totalPages, Math.floor(options.page || 1)));
     const start = (page - 1) * limit;
-    const listings = matched.slice(start, start + limit);
+    const listings = matched.slice(start, start + limit).map((item) => ({
+      ...item,
+      cassiniScore: scoreMap.get(item.id),
+    }));
+
+    const matchedShops =
+      tokens.length > 0
+        ? findMatchingShops(this.getPublicStorefrontsList(), options.q || '')
+        : undefined;
 
     return {
       listings,
+      matchedShops,
       total,
       page,
       limit,
       totalPages,
       hasMore: page < totalPages,
       categoryCounts,
-      serverTime: Date.now(),
+      sort: effectiveSort,
+      serverTime: now,
     };
   }
 
@@ -1409,6 +1813,9 @@ class MarketplaceStore {
     identifiers?: ProductIdentifiers;
     choices?: ListingChoiceGroup[];
     specifics: Record<string, string>;
+    storeCategoryId?: string;
+    isPromoted?: boolean;
+    promotedAdRate?: number;
   }): Listing | null {
     const seller = this.findUserById(params.sellerId);
     if (!seller) return null;
@@ -1428,6 +1835,11 @@ class MarketplaceStore {
 
     const catMeta = CATEGORY_META_SERVER[params.category] || { prefix: 'ITM' };
     const autoItemCode = `EM-${catMeta.prefix}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const sellerCatIds = new Set((seller.shopProfile?.storeCategories || []).map((c) => c.id));
+    const safeStoreCatId =
+      params.storeCategoryId && sellerCatIds.has(params.storeCategoryId)
+        ? params.storeCategoryId
+        : undefined;
 
     const listing: Listing = {
       id: `lst-${crypto.randomUUID().slice(0, 8)}`,
@@ -1473,6 +1885,14 @@ class MarketplaceStore {
       identifiers: params.identifiers ?? { mpn: autoItemCode },
       choices: params.choices?.slice(0, 8),
       specifics: params.specifics,
+      storeCategoryId: safeStoreCatId,
+      isPromoted: Boolean(params.isPromoted),
+      promotedAdRate:
+        typeof params.promotedAdRate === 'number' && Number.isFinite(params.promotedAdRate)
+          ? Math.max(0, Math.min(15, Math.round(params.promotedAdRate)))
+          : params.isPromoted
+          ? 5
+          : 0,
       watcherIds: [],
       endsAt: now + Math.max(1, params.durationHours) * 3600 * 1000,
       createdAt: now,
@@ -1580,6 +2000,9 @@ class MarketplaceStore {
     videoUrl?: string | null;
     choices?: ListingChoiceGroup[];
     specifics?: Record<string, string>;
+    storeCategoryId?: string | null;
+    isPromoted?: boolean;
+    promotedAdRate?: number;
     status?: Listing['status'];
     relist?: boolean;
     durationHours?: number;
@@ -1587,6 +2010,7 @@ class MarketplaceStore {
     const listing = this.getListing(params.listingId);
     if (!listing) return { ok: false, error: 'Listing not found.' };
     if (listing.sellerId !== params.sellerId) return { ok: false, error: 'Unauthorized.' };
+    const seller = this.findUserById(params.sellerId);
 
     if (typeof params.title === 'string' && params.title.trim().length >= 4) {
       listing.title = params.title.trim().slice(0, 160);
@@ -1638,6 +2062,23 @@ class MarketplaceStore {
     }
     if (params.specifics && typeof params.specifics === 'object') {
       listing.specifics = params.specifics;
+    }
+    if (params.storeCategoryId === null || params.storeCategoryId === '') {
+      listing.storeCategoryId = undefined;
+    } else if (typeof params.storeCategoryId === 'string') {
+      const validIds = new Set((seller?.shopProfile?.storeCategories || []).map((c) => c.id));
+      if (validIds.has(params.storeCategoryId)) {
+        listing.storeCategoryId = params.storeCategoryId;
+      }
+    }
+    if (typeof params.isPromoted === 'boolean') {
+      listing.isPromoted = params.isPromoted;
+      if (params.isPromoted && !listing.promotedAdRate) {
+        listing.promotedAdRate = 5;
+      }
+    }
+    if (typeof params.promotedAdRate === 'number' && Number.isFinite(params.promotedAdRate)) {
+      listing.promotedAdRate = Math.max(0, Math.min(15, Math.round(params.promotedAdRate)));
     }
     if (
       typeof params.startingBid === 'number' &&
@@ -2028,6 +2469,7 @@ class MarketplaceStore {
     notificationChannel?: NotificationChannel;
     shippingAddress: Order['shippingAddress'];
     paymentMethod: string;
+    promoCode?: string;
     orderRequestId?: string;
     pickupSchedule?: {
       scheduledDate: string;
@@ -2048,7 +2490,11 @@ class MarketplaceStore {
     if (!buyer) return { ok: false, error: 'Buyer account not found.' };
     if (!params.items.length) return { ok: false, error: 'Your cart is empty.' };
 
-    const resolvedItems: (Order['items'][number] & { isWonAuction?: boolean })[] = [];
+    const resolvedItems: (Order['items'][number] & {
+      isWonAuction?: boolean;
+      hasNegotiatedUnit?: boolean;
+      listingRef: Listing;
+    })[] = [];
     const updatedListings: Listing[] = [];
     const requestedQtyByListing = new Map<string, number>();
 
@@ -2118,6 +2564,9 @@ class MarketplaceStore {
         isWonAuctionByBuyer,
         orderRequestId: params.orderRequestId,
       });
+      const standardPrice = listing.buyItNowPrice ?? listing.currentBid;
+      const hasNegotiatedUnit = isWonAuctionByBuyer || unitPrice !== standardPrice;
+
       resolvedItems.push({
         listingId: listing.id,
         title: listing.title,
@@ -2132,6 +2581,8 @@ class MarketplaceStore {
         sellerPhone: seller?.phone || listing.sellerPhone || '',
         sellerWhatsapp: seller?.whatsapp || listing.sellerWhatsapp || '',
         isWonAuction: isWonAuctionByBuyer,
+        hasNegotiatedUnit,
+        listingRef: listing,
       });
     }
 
@@ -2151,7 +2602,18 @@ class MarketplaceStore {
       };
     }
 
-    let subtotal = 0;
+    const promoSummary = calculatePromotionalCartTotals({
+      items: resolvedItems.map((ri) => ({
+        listing: ri.listingRef,
+        quantity: ri.quantity,
+        overrideUnitPrice: ri.hasNegotiatedUnit ? ri.unitPrice : undefined,
+      })),
+      shopsById: this.buildPublicShopMap(),
+      couponCode: params.promoCode,
+      now: Date.now(),
+    });
+
+    const subtotal = promoSummary.netSubtotal;
     let shippingTotal = 0;
     if (station) {
       const firstListing = this.getListing(params.items[0].listingId);
@@ -2172,16 +2634,17 @@ class MarketplaceStore {
         shippingTotal = 150;
       }
     }
-    for (const item of resolvedItems) {
-      subtotal += item.unitPrice * item.quantity;
-    }
 
     const taxTotal = 0;
     const total = roundCents(subtotal + shippingTotal + taxTotal);
 
     const cleanOrderItems: Order['items'] = [];
-    for (const { isWonAuction, ...orderItem } of resolvedItems) {
-      cleanOrderItems.push(orderItem);
+    for (const { isWonAuction, hasNegotiatedUnit: _ignoredNeg, listingRef: _ignoredRef, ...orderItem } of resolvedItems) {
+      const promoUnit = promoSummary.itemEffectivePrices[orderItem.listingId]?.finalPrice;
+      cleanOrderItems.push({
+        ...orderItem,
+        unitPrice: typeof promoUnit === 'number' && promoUnit > 0 ? promoUnit : orderItem.unitPrice,
+      });
       const listing = this.getListing(orderItem.listingId)!;
       if (!isWonAuction) {
         listing.stock -= orderItem.quantity;
@@ -2197,6 +2660,13 @@ class MarketplaceStore {
       if (!updatedListings.some((u) => u.id === listing.id)) {
         updatedListings.push(listing);
       }
+    }
+
+    // Record promotion usage counts
+    for (const applied of promoSummary.appliedPromotions) {
+      const seller = this.findUserById(applied.sellerId);
+      const promo = seller?.shopProfile?.promotions?.find((p) => p.id === applied.promotionId);
+      if (promo) promo.usageCount = (promo.usageCount || 0) + 1;
     }
 
     const tollFeeRate = getTollFeeRate(total);
@@ -2252,6 +2722,9 @@ class MarketplaceStore {
       buyerWhatsapp: buyer.whatsapp,
       items: cleanOrderItems,
       subtotal: roundedSubtotal,
+      discountTotal: promoSummary.discountTotal > 0 ? promoSummary.discountTotal : undefined,
+      appliedPromoCodes:
+        promoSummary.appliedPromoCodes.length > 0 ? promoSummary.appliedPromoCodes : undefined,
       shippingTotal: roundedShipping,
       taxTotal,
       total,
@@ -3316,14 +3789,49 @@ class MarketplaceStore {
     return pub;
   }
 
+  public validateCartPromotions(params: {
+    items: { listingId: string; quantity: number }[];
+    promoCode?: string;
+    orderRequestId?: string;
+    buyerId?: string;
+  }) {
+    const resolved: { listing: Listing; quantity: number; overrideUnitPrice?: number }[] = [];
+    for (const item of params.items) {
+      const listing = this.getListing(item.listingId);
+      if (!listing) continue;
+      const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+      let overrideUnitPrice: number | undefined;
+      if (params.orderRequestId && params.buyerId) {
+        const req = this.db.orderRequests.find(
+          (r) =>
+            r.id === params.orderRequestId &&
+            r.buyerId === params.buyerId &&
+            r.listingId === listing.id &&
+            r.status === 'available'
+        );
+        if (req && req.unitPrice > 0) overrideUnitPrice = req.unitPrice;
+      }
+      resolved.push({ listing, quantity: qty, overrideUnitPrice });
+    }
+    return calculatePromotionalCartTotals({
+      items: resolved,
+      shopsById: this.buildPublicShopMap(),
+      couponCode: params.promoCode,
+      now: Date.now(),
+    });
+  }
+
   public previewOrderTotal(params: {
     buyerId: string;
     items: { listingId: string; quantity: number; selectedChoices?: Record<string, string> }[];
     fulfillmentMethod: DeliveryMethod | 'shipping';
     pickupStationId?: string;
     paymentType?: PaymentOptionType;
+    promoCode?: string;
     orderRequestId?: string;
-  }): { ok: true; subtotal: number; shippingTotal: number; total: number } | { ok: false; error: string } {
+  }):
+    | { ok: true; subtotal: number; discountTotal: number; shippingTotal: number; total: number }
+    | { ok: false; error: string } {
     const buyer = this.findUserById(params.buyerId);
     if (!buyer) return { ok: false, error: 'Buyer account not found.' };
     if (!params.items.length) return { ok: false, error: 'Your cart is empty.' };
@@ -3349,7 +3857,7 @@ class MarketplaceStore {
     }
 
     const requestedQtyByListing = new Map<string, number>();
-    let subtotal = 0;
+    const promoItems: { listing: Listing; quantity: number; overrideUnitPrice?: number }[] = [];
     const firstPreviewListing = this.getListing(params.items[0].listingId);
     let shippingTotal = station
       ? calculateZoneDeliveryFee({
@@ -3408,7 +3916,13 @@ class MarketplaceStore {
         isWonAuctionByBuyer,
         orderRequestId: params.orderRequestId,
       });
-      subtotal += unitPrice * qty;
+      const standardPrice = listing.buyItNowPrice ?? listing.currentBid;
+      const hasNeg = isWonAuctionByBuyer || unitPrice !== standardPrice;
+      promoItems.push({
+        listing,
+        quantity: qty,
+        overrideUnitPrice: hasNeg ? unitPrice : undefined,
+      });
 
       if (
         !station &&
@@ -3420,13 +3934,26 @@ class MarketplaceStore {
       }
     }
 
+    const promoSummary = calculatePromotionalCartTotals({
+      items: promoItems,
+      shopsById: this.buildPublicShopMap(),
+      couponCode: params.promoCode,
+      now: Date.now(),
+    });
+
     if (params.paymentType === 'pay_on_delivery' && !station && shippingTotal <= 0) {
       shippingTotal = 150;
     }
 
-    const rSub = roundCents(subtotal);
+    const rSub = roundCents(promoSummary.netSubtotal);
     const rShip = roundCents(shippingTotal);
-    return { ok: true, subtotal: rSub, shippingTotal: rShip, total: roundCents(rSub + rShip) };
+    return {
+      ok: true,
+      subtotal: rSub,
+      discountTotal: promoSummary.discountTotal,
+      shippingTotal: rShip,
+      total: roundCents(rSub + rShip),
+    };
   }
 
   public createPendingMpesaPayment(params: {
@@ -3622,6 +4149,7 @@ class MarketplaceStore {
         effectivePayType === 'pay_on_delivery'
           ? `Pay on Delivery (Delivery fee paid via M-Pesa ${receipt})`
           : `M-Pesa (${rec.phone} · ${receipt})`,
+      promoCode: rec.orderPayload.promoCode,
       orderRequestId: rec.orderPayload.orderRequestId,
       pickupSchedule: rec.orderPayload.pickupSchedule,
     });

@@ -82,14 +82,62 @@ export interface PriceGuide {
 
 export interface PaginatedListingsResponse {
   listings: Listing[];
+  matchedShops?: UserPublic[];
   total: number;
   page: number;
   limit: number;
   totalPages: number;
   hasMore: boolean;
   categoryCounts: Record<string, number>;
+  sort?: string;
   serverTime: number;
 }
+
+export interface StoreCategory {
+  id: string;
+  name: string;
+  description?: string;
+  sortOrder: number;
+}
+
+export type StorePromotionType = 'markdown' | 'coupon' | 'multibuy' | 'order_threshold';
+export type StorePromotionScope = 'all' | 'category' | 'store_category' | 'selected';
+
+export interface StorePromotion {
+  id: string;
+  type: StorePromotionType;
+  title: string;
+  code?: string;
+  discountType: 'percent' | 'fixed';
+  discountValue: number;
+  minSpend?: number;
+  minQty?: number;
+  maxDiscount?: number;
+  targetScope: StorePromotionScope;
+  targetCategory?: Exclude<CategoryId, 'all'>;
+  targetStoreCategoryId?: string;
+  targetListingIds?: string[];
+  startsAt?: number;
+  endsAt?: number;
+  active: boolean;
+  usageCount: number;
+  createdAt: number;
+}
+
+export interface StorefrontCampaign {
+  id: string;
+  title: string;
+  message: string;
+  promoCode?: string;
+  featuredListingId?: string;
+  sentToFollowersCount: number;
+  createdAt: number;
+}
+
+export type StorefrontLayoutTheme =
+  | 'classic_grid'
+  | 'editorial_showcase'
+  | 'boutique_minimal';
 
 export interface ShopProfile {
   shopName: string;
@@ -104,6 +152,21 @@ export interface ShopProfile {
   pickupStationId?: string;
   returnPolicy?: string;
   businessHours?: string;
+  bannerUrl?: string;
+  bannerPreset?: string;
+  logoUrl?: string;
+  accentColor?: string;
+  heroHeadline?: string;
+  heroSubtitle?: string;
+  announcementBar?: string;
+  layoutTheme?: StorefrontLayoutTheme;
+  storeCategories?: StoreCategory[];
+  featuredListingIds?: string[];
+  featuredSectionTitle?: string;
+  sectionOrder?: ('featured' | 'promotions' | 'categories' | 'catalog')[];
+  promotions?: StorePromotion[];
+  campaigns?: StorefrontCampaign[];
+  followerCount?: number;
   updatedAt?: number;
 }
 
@@ -251,6 +314,10 @@ export interface Listing {
   identifiers?: ProductIdentifiers;
   choices?: ListingChoiceGroup[];
   specifics: Record<string, string>;
+  storeCategoryId?: string;
+  isPromoted?: boolean;
+  promotedAdRate?: number;
+  cassiniScore?: number;
   watcherIds: string[];
   viewerCount?: number;
   endsAt: number;
@@ -361,6 +428,8 @@ export interface Order {
   buyerWhatsapp: string;
   items: OrderItem[];
   subtotal: number;
+  discountTotal?: number;
+  appliedPromoCodes?: string[];
   shippingTotal: number;
   taxTotal: number;
   total: number;
@@ -792,6 +861,14 @@ export type WsServerEvent =
       };
     }
   | { type: 'shop:updated'; payload: { sellerId: string; shopProfile: ShopProfile } }
+  | {
+      type: 'storefront:follow_updated';
+      payload: { sellerId: string; followerCount: number; actorId: string; isFollowing: boolean };
+    }
+  | {
+      type: 'storefront:campaign_sent';
+      payload: { sellerId: string; shopName: string; campaign: StorefrontCampaign };
+    }
   | { type: 'message:new'; payload: { message: ChatMessage } }
   | {
       type: 'typing:update';

@@ -25,6 +25,11 @@
         "pickupStationId": { "type": "string", "maxLength": 64 },
         "returnPolicy": { "type": "string", "maxLength": 240 },
         "businessHours": { "type": "string", "maxLength": 120 },
+        "shopSlug": { "type": "string", "maxLength": 48 },
+        "bannerUrl": { "type": "string", "maxLength": 600 },
+        "logoUrl": { "type": "string", "maxLength": 600 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "followerCount": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "updatedAt"]
@@ -114,6 +119,9 @@
         "upc": { "type": "string", "maxLength": 32 },
         "ean": { "type": "string", "maxLength": 32 },
         "isbn": { "type": "string", "maxLength": 32 },
+        "storeCategoryId": { "type": "string", "maxLength": 48 },
+        "isPromoted": { "type": "boolean" },
+        "promotedAdRate": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "ended", "sold", "suspended"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -413,6 +421,57 @@
       },
       "required": ["id", "userUid", "userEmail", "title", "message", "channel", "sentBy", "createdAt"]
     },
+    "StorefrontDoc": {
+      "title": "StorefrontDoc",
+      "description": "Customizable eBay-style seller storefront branding, categories, promotions, and follower campaigns",
+      "type": "object",
+      "properties": {
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "shopSlug": { "type": "string", "maxLength": 48 },
+        "shopTagline": { "type": "string", "maxLength": 160 },
+        "shopBio": { "type": "string", "maxLength": 800 },
+        "primaryCategory": { "type": "string", "maxLength": 40 },
+        "shopPhone": { "type": "string", "maxLength": 32 },
+        "shopWhatsapp": { "type": "string", "maxLength": 32 },
+        "shopEmail": { "type": "string", "maxLength": 160 },
+        "shopAddress": { "type": "string", "maxLength": 200 },
+        "pickupStationId": { "type": "string", "maxLength": 64 },
+        "returnPolicy": { "type": "string", "maxLength": 240 },
+        "businessHours": { "type": "string", "maxLength": 120 },
+        "bannerUrl": { "type": "string", "maxLength": 600 },
+        "bannerPreset": { "type": "string", "maxLength": 60 },
+        "logoUrl": { "type": "string", "maxLength": 600 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "heroHeadline": { "type": "string", "maxLength": 140 },
+        "heroSubtitle": { "type": "string", "maxLength": 260 },
+        "announcementBar": { "type": "string", "maxLength": 160 },
+        "layoutTheme": { "type": "string", "enum": ["classic_grid", "editorial_showcase", "boutique_minimal"] },
+        "storeCategories": { "type": "array", "items": { "type": "object" } },
+        "featuredListingIds": { "type": "array", "items": { "type": "string" } },
+        "featuredSectionTitle": { "type": "string", "maxLength": 80 },
+        "sectionOrder": { "type": "array", "items": { "type": "string" } },
+        "promotions": { "type": "array", "items": { "type": "object" } },
+        "campaigns": { "type": "array", "items": { "type": "object" } },
+        "followerCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerUid", "shopName", "updatedAt"]
+    },
+    "StorefrontFollowerDoc": {
+      "title": "StorefrontFollowerDoc",
+      "description": "Buyer follow relationship on a seller storefront",
+      "type": "object",
+      "properties": {
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerId": { "type": "string", "maxLength": 128 },
+        "followerName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sellerUid", "followerUid", "createdAt"]
+    },
     "ConnectionCheck": {
       "title": "ConnectionCheck",
       "description": "Read-only connection verification document",
@@ -482,6 +541,14 @@
     "/user_reminders/{reminderId}": {
       "schema": { "$ref": "#/entities/UserReminderDoc" },
       "description": "Developer re-open app reminders restricted to recipient and developer admins"
+    },
+    "/storefronts/{sellerUid}": {
+      "schema": { "$ref": "#/entities/StorefrontDoc" },
+      "description": "Customizable public seller storefronts with branding, categories, promotions, and campaigns"
+    },
+    "/storefronts/{sellerUid}/followers/{followerUid}": {
+      "schema": { "$ref": "#/entities/StorefrontFollowerDoc" },
+      "description": "Authenticated storefront follower subscriptions"
     },
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionCheck" },

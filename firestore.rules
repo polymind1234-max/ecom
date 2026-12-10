@@ -35,9 +35,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'userId', 'username', 'displayName', 'location', 'memberSince',
           'feedbackScore', 'positivePercent', 'itemsSold',
-          'shopName', 'shopTagline', 'shopBio', 'primaryCategory',
+          'shopName', 'shopSlug', 'shopTagline', 'shopBio', 'primaryCategory',
           'shopPhone', 'shopWhatsapp', 'shopEmail', 'shopAddress',
-          'pickupStationId', 'returnPolicy', 'businessHours', 'updatedAt'
+          'pickupStationId', 'returnPolicy', 'businessHours',
+          'bannerUrl', 'logoUrl', 'accentColor', 'followerCount', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.uid == userId &&
@@ -50,6 +51,7 @@ service cloud.firestore {
         (!('positivePercent' in data) || (data.positivePercent is number && data.positivePercent >= 0 && data.positivePercent <= 100)) &&
         (!('itemsSold' in data) || (data.itemsSold is number && data.itemsSold >= 0)) &&
         (!('shopName' in data) || (data.shopName is string && data.shopName.size() <= 80)) &&
+        (!('shopSlug' in data) || (data.shopSlug is string && data.shopSlug.size() <= 48)) &&
         (!('shopTagline' in data) || (data.shopTagline is string && data.shopTagline.size() <= 160)) &&
         (!('shopBio' in data) || (data.shopBio is string && data.shopBio.size() <= 800)) &&
         (!('primaryCategory' in data) || (data.primaryCategory is string && data.primaryCategory.size() <= 40)) &&
@@ -60,6 +62,10 @@ service cloud.firestore {
         (!('pickupStationId' in data) || (data.pickupStationId is string && data.pickupStationId.size() <= 64)) &&
         (!('returnPolicy' in data) || (data.returnPolicy is string && data.returnPolicy.size() <= 240)) &&
         (!('businessHours' in data) || (data.businessHours is string && data.businessHours.size() <= 120)) &&
+        (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 600)) &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 600)) &&
+        (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 16)) &&
+        (!('followerCount' in data) || (data.followerCount is number && data.followerCount >= 0)) &&
         data.updatedAt is timestamp;
     }
 
@@ -116,7 +122,9 @@ service cloud.firestore {
           'buyItNowPrice', 'bidCount', 'highBidderId', 'highBidderName', 'watcherIds',
           'choices', 'specifics', 'bids',
           'stock', 'soldCount', 'shippingCost', 'shippingService',
-          'images', 'videoUrl', 'endsAt', 'upc', 'ean', 'isbn', 'status', 'createdAt', 'updatedAt'
+          'images', 'videoUrl', 'endsAt', 'upc', 'ean', 'isbn',
+          'storeCategoryId', 'isPromoted', 'promotedAdRate',
+          'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.id == listingId &&
@@ -162,6 +170,9 @@ service cloud.firestore {
         (!('upc' in data) || (data.upc is string && data.upc.size() <= 32)) &&
         (!('ean' in data) || (data.ean is string && data.ean.size() <= 32)) &&
         (!('isbn' in data) || (data.isbn is string && data.isbn.size() <= 32)) &&
+        (!('storeCategoryId' in data) || (data.storeCategoryId is string && data.storeCategoryId.size() <= 48)) &&
+        (!('isPromoted' in data) || data.isPromoted is bool) &&
+        (!('promotedAdRate' in data) || (data.promotedAdRate is number && data.promotedAdRate >= 0 && data.promotedAdRate <= 15)) &&
         data.status in ['active', 'ended', 'sold', 'suspended'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -480,6 +491,62 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStorefront(data, sellerUid) {
+      return data.keys().hasAll(['sellerUid', 'shopName', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'sellerUid', 'sellerId', 'shopName', 'shopSlug', 'shopTagline', 'shopBio',
+          'primaryCategory', 'shopPhone', 'shopWhatsapp', 'shopEmail', 'shopAddress',
+          'pickupStationId', 'returnPolicy', 'businessHours',
+          'bannerUrl', 'bannerPreset', 'logoUrl', 'accentColor',
+          'heroHeadline', 'heroSubtitle', 'announcementBar', 'layoutTheme',
+          'storeCategories', 'featuredListingIds', 'featuredSectionTitle', 'sectionOrder',
+          'promotions', 'campaigns', 'followerCount', 'updatedAt'
+        ]) &&
+        isValidId(data.sellerUid) &&
+        data.sellerUid == sellerUid &&
+        (!('sellerId' in data) || (data.sellerId is string && data.sellerId.size() <= 128)) &&
+        data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80 &&
+        (!('shopSlug' in data) || (data.shopSlug is string && data.shopSlug.size() <= 48)) &&
+        (!('shopTagline' in data) || (data.shopTagline is string && data.shopTagline.size() <= 160)) &&
+        (!('shopBio' in data) || (data.shopBio is string && data.shopBio.size() <= 800)) &&
+        (!('primaryCategory' in data) || (data.primaryCategory is string && data.primaryCategory.size() <= 40)) &&
+        (!('shopPhone' in data) || (data.shopPhone is string && data.shopPhone.size() <= 32)) &&
+        (!('shopWhatsapp' in data) || (data.shopWhatsapp is string && data.shopWhatsapp.size() <= 32)) &&
+        (!('shopEmail' in data) || (data.shopEmail is string && data.shopEmail.size() <= 160)) &&
+        (!('shopAddress' in data) || (data.shopAddress is string && data.shopAddress.size() <= 200)) &&
+        (!('pickupStationId' in data) || (data.pickupStationId is string && data.pickupStationId.size() <= 64)) &&
+        (!('returnPolicy' in data) || (data.returnPolicy is string && data.returnPolicy.size() <= 240)) &&
+        (!('businessHours' in data) || (data.businessHours is string && data.businessHours.size() <= 120)) &&
+        (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 600)) &&
+        (!('bannerPreset' in data) || (data.bannerPreset is string && data.bannerPreset.size() <= 60)) &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 600)) &&
+        (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 16)) &&
+        (!('heroHeadline' in data) || (data.heroHeadline is string && data.heroHeadline.size() <= 140)) &&
+        (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 260)) &&
+        (!('announcementBar' in data) || (data.announcementBar is string && data.announcementBar.size() <= 160)) &&
+        (!('layoutTheme' in data) || (data.layoutTheme in ['classic_grid', 'editorial_showcase', 'boutique_minimal'])) &&
+        (!('storeCategories' in data) || (data.storeCategories is list && data.storeCategories.size() <= 12 && (data.storeCategories.size() == 0 || data.storeCategories[0] is map))) &&
+        (!('featuredListingIds' in data) || (data.featuredListingIds is list && data.featuredListingIds.size() <= 8 && (data.featuredListingIds.size() == 0 || data.featuredListingIds[0] is string))) &&
+        (!('featuredSectionTitle' in data) || (data.featuredSectionTitle is string && data.featuredSectionTitle.size() <= 80)) &&
+        (!('sectionOrder' in data) || (data.sectionOrder is list && data.sectionOrder.size() <= 6 && (data.sectionOrder.size() == 0 || data.sectionOrder[0] is string))) &&
+        (!('promotions' in data) || (data.promotions is list && data.promotions.size() <= 12 && (data.promotions.size() == 0 || data.promotions[0] is map))) &&
+        (!('campaigns' in data) || (data.campaigns is list && data.campaigns.size() <= 15 && (data.campaigns.size() == 0 || data.campaigns[0] is map))) &&
+        (!('followerCount' in data) || (data.followerCount is number && data.followerCount >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStorefrontFollower(data, sellerUid, followerUid) {
+      return data.keys().hasAll(['sellerUid', 'followerUid', 'createdAt']) &&
+        data.keys().hasOnly(['sellerUid', 'followerUid', 'followerId', 'followerName', 'createdAt']) &&
+        isValidId(data.sellerUid) &&
+        data.sellerUid == sellerUid &&
+        isValidId(data.followerUid) &&
+        data.followerUid == followerUid &&
+        (!('followerId' in data) || (data.followerId is string && data.followerId.size() <= 128)) &&
+        (!('followerName' in data) || (data.followerName is string && data.followerName.size() <= 80)) &&
+        data.createdAt is timestamp;
+    }
+
     // Connection check document (read-only)
     match /test/{docId} {
       allow get: if isValidId(docId) && docId == 'connection';
@@ -504,9 +571,10 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'userId', 'username', 'displayName', 'location', 'memberSince',
             'feedbackScore', 'positivePercent', 'itemsSold',
-            'shopName', 'shopTagline', 'shopBio', 'primaryCategory',
+            'shopName', 'shopSlug', 'shopTagline', 'shopBio', 'primaryCategory',
             'shopPhone', 'shopWhatsapp', 'shopEmail', 'shopAddress',
-            'pickupStationId', 'returnPolicy', 'businessHours', 'updatedAt'
+            'pickupStationId', 'returnPolicy', 'businessHours',
+            'bannerUrl', 'logoUrl', 'accentColor', 'followerCount', 'updatedAt'
           ])
         ));
       allow delete: if isAdmin() && isValidId(userId);
@@ -567,7 +635,8 @@ service cloud.firestore {
             'price', 'startingBid', 'currentBid', 'buyItNowPrice', 'bidCount',
             'highBidderId', 'highBidderName', 'watcherIds', 'choices', 'specifics', 'bids',
             'stock', 'soldCount', 'shippingCost', 'shippingService', 'images',
-            'videoUrl', 'endsAt', 'upc', 'ean', 'isbn', 'status', 'updatedAt'
+            'videoUrl', 'endsAt', 'upc', 'ean', 'isbn',
+            'storeCategoryId', 'isPromoted', 'promotedAdRate', 'status', 'updatedAt'
           ])
         ) || (
           incoming().sellerUid == existing().sellerUid &&
@@ -920,6 +989,58 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
         isValidId(subId) &&
         (existing().userUid == request.auth.uid || isAdmin());
+    }
+
+    // Customizable eBay-style public storefronts (owner writable, public readable)
+    match /storefronts/{sellerUid} {
+      allow get: if isValidId(sellerUid);
+      allow list: if resource.data.sellerUid is string;
+      allow create: if isSignedIn() &&
+        isValidId(sellerUid) &&
+        request.auth.uid == sellerUid &&
+        isValidStorefront(incoming(), sellerUid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(sellerUid) &&
+        isValidStorefront(incoming(), sellerUid) &&
+        (isAdmin() || (
+          request.auth.uid == sellerUid &&
+          incoming().sellerUid == existing().sellerUid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sellerId', 'shopName', 'shopSlug', 'shopTagline', 'shopBio',
+            'primaryCategory', 'shopPhone', 'shopWhatsapp', 'shopEmail', 'shopAddress',
+            'pickupStationId', 'returnPolicy', 'businessHours',
+            'bannerUrl', 'bannerPreset', 'logoUrl', 'accentColor',
+            'heroHeadline', 'heroSubtitle', 'announcementBar', 'layoutTheme',
+            'storeCategories', 'featuredListingIds', 'featuredSectionTitle', 'sectionOrder',
+            'promotions', 'campaigns', 'followerCount', 'updatedAt'
+          ])
+        ));
+      allow delete: if isAdmin() && isValidId(sellerUid);
+
+      match /followers/{followerUid} {
+        allow get: if isSignedIn() &&
+          isValidId(sellerUid) &&
+          isValidId(followerUid) &&
+          (request.auth.uid == followerUid || request.auth.uid == sellerUid || isAdmin());
+        allow list: if isSignedIn() &&
+          (resource.data.sellerUid == request.auth.uid ||
+           resource.data.followerUid == request.auth.uid ||
+           isAdmin());
+        allow create: if isSignedIn() &&
+          isValidId(sellerUid) &&
+          isValidId(followerUid) &&
+          request.auth.uid == followerUid &&
+          isValidStorefrontFollower(incoming(), sellerUid, followerUid) &&
+          incoming().createdAt == request.time &&
+          (exists(/databases/$(database)/documents/storefronts/$(sellerUid)) ||
+           exists(/databases/$(database)/documents/users_public/$(sellerUid)));
+        allow delete: if isSignedIn() &&
+          isValidId(sellerUid) &&
+          isValidId(followerUid) &&
+          (existing().followerUid == request.auth.uid || isAdmin());
+      }
     }
   }
 }

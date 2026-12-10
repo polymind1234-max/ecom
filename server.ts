@@ -71,6 +71,9 @@ import type {
   PushSubscriptionPayload,
   ScamReportReason,
   ShopProfile,
+  StoreCategory,
+  StorefrontLayoutTheme,
+  StorePromotion,
   SupportTicketCategory,
   WsServerEvent,
 } from './src/types.ts';
@@ -815,6 +818,45 @@ app.patch('/api/auth/profile', writeLimiter, requireAuth, (req: AuthenticatedReq
 
 app.put('/api/shop/profile', writeLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
   const body = (req.body || {}) as Partial<ShopProfile>;
+  const safeBannerUrl =
+    body.bannerUrl === ''
+      ? ''
+      : typeof body.bannerUrl === 'string' && isSafeMediaRef(body.bannerUrl)
+      ? body.bannerUrl.trim()
+      : undefined;
+  const safeLogoUrl =
+    body.logoUrl === ''
+      ? ''
+      : typeof body.logoUrl === 'string' && isSafeMediaRef(body.logoUrl)
+      ? body.logoUrl.trim()
+      : undefined;
+  const safeLayoutTheme: StorefrontLayoutTheme | undefined =
+    body.layoutTheme === 'classic_grid' ||
+    body.layoutTheme === 'editorial_showcase' ||
+    body.layoutTheme === 'boutique_minimal'
+      ? body.layoutTheme
+      : undefined;
+  const safeStoreCategories: StoreCategory[] | undefined = Array.isArray(body.storeCategories)
+    ? body.storeCategories.slice(0, 12).map((c, idx) => ({
+        id: sanitizeIdentifierCode(String(c?.id || ''), 40) || `cat-${idx + 1}`,
+        name: sanitizeText(String(c?.name || ''), 48),
+        description: c?.description ? sanitizeText(String(c.description), 140) : undefined,
+        sortOrder: typeof c?.sortOrder === 'number' ? c.sortOrder : idx,
+      }))
+    : undefined;
+  const safeFeaturedIds = Array.isArray(body.featuredListingIds)
+    ? body.featuredListingIds
+        .map((id) => sanitizeIdentifierCode(String(id || ''), 64))
+        .filter(Boolean)
+        .slice(0, 8)
+    : undefined;
+  const safeSectionOrder = Array.isArray(body.sectionOrder)
+    ? body.sectionOrder.filter(
+        (s): s is 'featured' | 'promotions' | 'categories' | 'catalog' =>
+          s === 'featured' || s === 'promotions' || s === 'categories' || s === 'catalog'
+      )
+    : undefined;
+
   const result = store.updateShopProfile(req.userId!, {
     shopName: body.shopName ? sanitizeText(body.shopName, 80) : undefined,
     shopSlug: body.shopSlug ? sanitizeText(body.shopSlug, 48) : undefined,
@@ -836,6 +878,27 @@ app.put('/api/shop/profile', writeLimiter, requireAuth, (req: AuthenticatedReque
       typeof body.returnPolicy === 'string' ? sanitizeText(body.returnPolicy, 240) : undefined,
     businessHours:
       typeof body.businessHours === 'string' ? sanitizeText(body.businessHours, 120) : undefined,
+    bannerUrl: safeBannerUrl,
+    bannerPreset:
+      body.bannerPreset === ''
+        ? ''
+        : typeof body.bannerPreset === 'string'
+        ? sanitizeText(body.bannerPreset, 60)
+        : undefined,
+    logoUrl: safeLogoUrl,
+    accentColor: typeof body.accentColor === 'string' ? sanitizeText(body.accentColor, 16) : undefined,
+    heroHeadline: typeof body.heroHeadline === 'string' ? sanitizeText(body.heroHeadline, 140) : undefined,
+    heroSubtitle: typeof body.heroSubtitle === 'string' ? sanitizeText(body.heroSubtitle, 260) : undefined,
+    announcementBar:
+      typeof body.announcementBar === 'string' ? sanitizeText(body.announcementBar, 160) : undefined,
+    layoutTheme: safeLayoutTheme,
+    storeCategories: safeStoreCategories,
+    featuredListingIds: safeFeaturedIds,
+    featuredSectionTitle:
+      typeof body.featuredSectionTitle === 'string'
+        ? sanitizeText(body.featuredSectionTitle, 80)
+        : undefined,
+    sectionOrder: safeSectionOrder,
   });
   if (!result.ok) {
     res.status(400).json({ error: result.error });
@@ -849,6 +912,152 @@ app.put('/api/shop/profile', writeLimiter, requireAuth, (req: AuthenticatedReque
     broadcast({ type: 'listing:updated', payload: { listing: lst } });
   }
   res.json({ user: result.user, shopProfile: result.shopProfile });
+});
+
+app.put('/api/shop/promotions', writeLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
+  const { promotions } = (req.body || {}) as { promotions?: Partial<StorePromotion>[] };
+  if (!Array.isArray(promotions)) {
+    res.status(400).json({ error: 'Promotions array is required.' });
+    return;
+  }
+  const cleanPromos = promotions.slice(0, 12).map((p) => ({
+    ...p,
+    title: typeof p?.title === 'string' ? sanitizeText(p.title, 90) : '',
+    code: typeof p?.code === 'string' ? sanitizeIdentifierCode(p.code, 24) : undefined,
+  }));
+  const result = store.updateShopPromotions(req.userId!, cleanPromos);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  if (result.user.shopProfile) {
+    broadcast({
+      type: 'shop:updated',
+      payload: { sellerId: result.user.id, shopProfile: result.user.shopProfile },
+    });
+  }
+  res.json({ user: result.user, promotions: result.promotions });
+});
+
+app.post('/api/shop/campaigns', writeLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
+  const { title, message, promoCode, featuredListingId } = (req.body || {}) as {
+    title?: string;
+    message?: string;
+    promoCode?: string;
+    featuredListingId?: string;
+  };
+  const result = store.createStorefrontCampaign(req.userId!, {
+    title: sanitizeText(title, 100),
+    message: sanitizeText(message, 500),
+    promoCode: promoCode ? sanitizeIdentifierCode(promoCode, 24) : undefined,
+    featuredListingId: featuredListingId ? sanitizeIdentifierCode(featuredListingId, 64) : undefined,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  if (result.user.shopProfile) {
+    broadcast({
+      type: 'shop:updated',
+      payload: { sellerId: result.user.id, shopProfile: result.user.shopProfile },
+    });
+  }
+  if (result.followerIds.length > 0) {
+    sendToUsers(result.followerIds, {
+      type: 'storefront:campaign_sent',
+      payload: {
+        sellerId: result.user.id,
+        shopName: result.user.shopProfile?.shopName || result.user.displayName,
+        campaign: result.campaign,
+      },
+    });
+    dispatchWebPushToUsers(result.followerIds, {
+      title: `${result.user.shopProfile?.shopName || result.user.displayName}: ${result.campaign.title}`,
+      body: result.campaign.promoCode
+        ? `${result.campaign.message} · Code: ${result.campaign.promoCode}`
+        : result.campaign.message,
+      url: `/?shop=${encodeURIComponent(result.user.id)}`,
+      tag: `campaign-${result.campaign.id}`,
+    });
+  }
+  res.status(201).json({ user: result.user, campaign: result.campaign });
+});
+
+app.get('/api/shops', readLimiter, (_req, res) => {
+  res.json({ shops: store.getPublicStorefrontsList() });
+});
+
+app.get('/api/shops/:sellerId', readLimiter, optionalAuth, (req: AuthenticatedRequest, res) => {
+  const user = store.findShopUser(sanitizeText(req.params.sellerId, 80));
+  if (!user) {
+    res.status(404).json({ error: 'Shop not found.' });
+    return;
+  }
+  const feedback = store.getFeedbackForSeller(user.id);
+  const listings = store.getListings().filter((l) => l.sellerId === user.id && l.status !== 'suspended');
+  res.json({
+    seller: store.toStorefrontSellerProfile(user),
+    feedback,
+    listings,
+    isFollowing: store.isFollowingShop(user.id, req.userId),
+  });
+});
+
+app.post('/api/shops/:sellerId/follow', writeLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
+  const result = store.toggleFollowShop(sanitizeText(req.params.sellerId, 80), req.userId!);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  broadcast({
+    type: 'storefront:follow_updated',
+    payload: {
+      sellerId: result.sellerId,
+      followerId: req.userId!,
+      isFollowing: result.isFollowing,
+      followerCount: result.followerCount,
+    },
+  });
+  if (result.seller.shopProfile) {
+    broadcast({
+      type: 'shop:updated',
+      payload: { sellerId: result.sellerId, shopProfile: result.seller.shopProfile },
+    });
+  }
+  if (result.isFollowing) {
+    const follower = store.findUserById(req.userId!);
+    dispatchWebPushToUsers([result.sellerId], {
+      title: 'New Storefront Follower',
+      body: `${follower?.displayName || 'A buyer'} saved your shop (${result.followerCount} total followers).`,
+      url: `/?shop=${encodeURIComponent(result.sellerId)}`,
+      tag: `follow-${result.sellerId}`,
+    });
+  }
+  res.json({
+    sellerId: result.sellerId,
+    isFollowing: result.isFollowing,
+    followerCount: result.followerCount,
+    seller: result.seller,
+  });
+});
+
+app.post('/api/cart/validate-promo', readLimiter, optionalAuth, (req: AuthenticatedRequest, res) => {
+  const { items, promoCode, orderRequestId } = (req.body || {}) as {
+    items?: { listingId: string; quantity: number }[];
+    promoCode?: string;
+    orderRequestId?: string;
+  };
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ error: 'Cart items are required.' });
+    return;
+  }
+  const summary = store.validateCartPromotions({
+    items,
+    promoCode: typeof promoCode === 'string' ? sanitizeIdentifierCode(promoCode, 24) : undefined,
+    orderRequestId: typeof orderRequestId === 'string' ? sanitizeText(orderRequestId, 64) : undefined,
+    buyerId: req.userId,
+  });
+  res.json(summary);
 });
 
 app.put('/api/shop/bank-account', writeLimiter, requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1133,12 +1342,14 @@ app.get('/api/listings', readLimiter, (req, res) => {
   const maxPrice = maxPriceRaw !== null && Number.isFinite(maxPriceRaw) && maxPriceRaw >= 0 ? maxPriceRaw : null;
 
   const sort =
+    req.query.sort === 'best_match' ||
+    req.query.sort === 'newly_listed' ||
     req.query.sort === 'ending_soonest' ||
     req.query.sort === 'price_asc' ||
     req.query.sort === 'price_desc' ||
     req.query.sort === 'most_bids'
       ? req.query.sort
-      : 'newly_listed';
+      : 'best_match';
 
   const page = typeof req.query.page === 'string' ? Math.max(1, Number(req.query.page) || 1) : 1;
   const limit =
@@ -1149,6 +1360,10 @@ app.get('/api/listings', readLimiter, (req, res) => {
   const result = store.queryListings({
     q,
     category,
+    storeCategoryId:
+      typeof req.query.storeCategoryId === 'string'
+        ? sanitizeIdentifierCode(req.query.storeCategoryId, 48)
+        : undefined,
     conditions,
     format,
     minPrice,
@@ -1157,6 +1372,7 @@ app.get('/api/listings', readLimiter, (req, res) => {
     freeShippingOnly: req.query.freeShippingOnly === 'true' || req.query.freeShippingOnly === '1',
     acceptsOffersOnly: req.query.acceptsOffersOnly === 'true' || req.query.acceptsOffersOnly === '1',
     hasVideo: req.query.hasVideo === 'true' || req.query.hasVideo === '1',
+    promotedOnly: req.query.promotedOnly === 'true' || req.query.promotedOnly === '1',
     includeEnded: req.query.includeEnded === 'true' || req.query.includeEnded === '1',
     sellerId: typeof req.query.sellerId === 'string' ? sanitizeText(req.query.sellerId, 80) : undefined,
     sort,
@@ -1227,6 +1443,9 @@ app.post('/api/listings', writeLimiter, requireAuth, (req: AuthenticatedRequest,
     identifiers?: ProductIdentifiers;
     choices?: ListingChoiceGroup[];
     specifics?: Record<string, string>;
+    storeCategoryId?: string;
+    isPromoted?: boolean;
+    promotedAdRate?: number;
   };
 
   const cleanTitle = sanitizeText(body.title, 160);
@@ -1373,6 +1592,15 @@ app.post('/api/listings', writeLimiter, requireAuth, (req: AuthenticatedRequest,
     identifiers: cleanIdentifiers,
     choices: cleanChoices,
     specifics: cleanSpecifics,
+    storeCategoryId:
+      typeof body.storeCategoryId === 'string' && body.storeCategoryId.trim()
+        ? sanitizeIdentifierCode(body.storeCategoryId, 48)
+        : undefined,
+    isPromoted: Boolean(body.isPromoted),
+    promotedAdRate:
+      typeof body.promotedAdRate === 'number' && Number.isFinite(body.promotedAdRate)
+        ? Math.max(0, Math.min(15, Math.round(body.promotedAdRate)))
+        : undefined,
   });
 
   if (!listing) {
@@ -1440,6 +1668,9 @@ app.patch('/api/listings/:id', writeLimiter, requireAuth, (req: AuthenticatedReq
     videoUrl?: string | null;
     choices?: ListingChoiceGroup[];
     specifics?: Record<string, string>;
+    storeCategoryId?: string | null;
+    isPromoted?: boolean;
+    promotedAdRate?: number;
     status?: 'active' | 'ended' | 'sold';
     relist?: boolean;
     durationHours?: number;
@@ -1537,6 +1768,17 @@ app.patch('/api/listings/:id', writeLimiter, requireAuth, (req: AuthenticatedReq
     videoUrl: validVideoUrl,
     choices: cleanChoices,
     specifics: cleanSpecifics,
+    storeCategoryId:
+      body.storeCategoryId === null || body.storeCategoryId === ''
+        ? null
+        : typeof body.storeCategoryId === 'string'
+        ? sanitizeIdentifierCode(body.storeCategoryId, 48)
+        : undefined,
+    isPromoted: typeof body.isPromoted === 'boolean' ? body.isPromoted : undefined,
+    promotedAdRate:
+      typeof body.promotedAdRate === 'number' && Number.isFinite(body.promotedAdRate)
+        ? Math.max(0, Math.min(15, Math.round(body.promotedAdRate)))
+        : undefined,
     status: body.status,
     relist: body.relist,
     durationHours: body.durationHours,
@@ -1869,6 +2111,7 @@ app.post('/api/orders', writeLimiter, requireAuth, (req: AuthenticatedRequest, r
     notificationChannel,
     shippingAddress,
     paymentMethod,
+    promoCode,
     orderRequestId,
     pickupSchedule,
   } = req.body as {
@@ -1890,6 +2133,7 @@ app.post('/api/orders', writeLimiter, requireAuth, (req: AuthenticatedRequest, r
       notes?: string;
     };
     paymentMethod?: string;
+    promoCode?: string;
     orderRequestId?: string;
     pickupSchedule?: {
       scheduledDate: string;
@@ -1986,6 +2230,7 @@ app.post('/api/orders', writeLimiter, requireAuth, (req: AuthenticatedRequest, r
       notes: safeAddress.notes ? sanitizeText(safeAddress.notes, 300) : '',
     },
     paymentMethod: sanitizeText(paymentMethod, 80) || 'Held safely until pickup',
+    promoCode: typeof promoCode === 'string' ? sanitizeIdentifierCode(promoCode, 24) : undefined,
     orderRequestId: typeof orderRequestId === 'string' ? sanitizeText(orderRequestId, 64) : undefined,
     pickupSchedule: cleanSchedule,
   });
@@ -2129,6 +2374,7 @@ app.post('/api/mpesa/stk-push', writeLimiter, requireAuth, async (req: Authentic
     pickupStationId,
     notificationChannel,
     shippingAddress,
+    promoCode,
     orderRequestId,
     pickupSchedule,
   } = req.body as {
@@ -2150,6 +2396,7 @@ app.post('/api/mpesa/stk-push', writeLimiter, requireAuth, async (req: Authentic
       phone?: string;
       notes?: string;
     };
+    promoCode?: string;
     orderRequestId?: string;
     pickupSchedule?: {
       scheduledDate: string;
@@ -2234,6 +2481,7 @@ app.post('/api/mpesa/stk-push', writeLimiter, requireAuth, async (req: Authentic
       fulfillmentMethod: method,
       pickupStationId: typeof pickupStationId === 'string' ? sanitizeText(pickupStationId, 40) : undefined,
       paymentType: effectivePayType,
+      promoCode: typeof promoCode === 'string' ? sanitizeIdentifierCode(promoCode, 24) : undefined,
       orderRequestId: typeof orderRequestId === 'string' ? sanitizeText(orderRequestId, 64) : undefined,
     });
     if (!preview.ok) {
@@ -2286,6 +2534,7 @@ app.post('/api/mpesa/stk-push', writeLimiter, requireAuth, async (req: Authentic
         effectivePayType === 'pay_on_delivery'
           ? `Pay on Delivery (Delivery fee via M-Pesa ${phoneNorm.phone})`
           : `M-Pesa (${phoneNorm.phone})`,
+      promoCode: typeof promoCode === 'string' ? sanitizeIdentifierCode(promoCode, 24) : undefined,
       orderRequestId: typeof orderRequestId === 'string' ? sanitizeText(orderRequestId, 64) : undefined,
       pickupSchedule: cleanSchedule,
     };
@@ -2827,15 +3076,20 @@ app.post('/api/orders/:orderId/feedback', writeLimiter, requireAuth, (req: Authe
   res.status(201).json({ feedback: result.feedback, order: result.order });
 });
 
-app.get('/api/sellers/:sellerId/profile', readLimiter, optionalAuth, (req, res) => {
-  const user = store.findUserById(req.params.sellerId);
+app.get('/api/sellers/:sellerId/profile', readLimiter, optionalAuth, (req: AuthenticatedRequest, res) => {
+  const user = store.findShopUser(sanitizeText(req.params.sellerId, 80));
   if (!user) {
     res.status(404).json({ error: 'Seller not found.' });
     return;
   }
   const feedback = store.getFeedbackForSeller(user.id);
-  const listings = store.getListings().filter((l) => l.sellerId === user.id);
-  res.json({ seller: store.toStorefrontSellerProfile(user), feedback, listings });
+  const listings = store.getListings().filter((l) => l.sellerId === user.id && l.status !== 'suspended');
+  res.json({
+    seller: store.toStorefrontSellerProfile(user),
+    feedback,
+    listings,
+    isFollowing: store.isFollowingShop(user.id, req.userId),
+  });
 });
 
 app.get('/api/messages', readLimiter, requireAuth, (req: AuthenticatedRequest, res) => {

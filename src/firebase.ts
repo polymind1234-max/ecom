@@ -54,6 +54,11 @@ import type {
   PaymentOptionType,
   ScamReport,
   SellerBankAccountMasked,
+  ShopProfile,
+  StoreCategory,
+  StorefrontCampaign,
+  StorefrontLayoutTheme,
+  StorePromotion,
   SupportTicket,
   UserPublic,
   UserReminderMessage,
@@ -289,6 +294,7 @@ export async function syncUserProfileToFirestore(user: UserPublic): Promise<void
     if (user.shopProfile) {
       const sp = user.shopProfile;
       if (sp.shopName) publicPayload.shopName = sp.shopName.trim().slice(0, 80);
+      if (sp.shopSlug) publicPayload.shopSlug = sp.shopSlug.trim().slice(0, 48);
       if (sp.shopTagline) publicPayload.shopTagline = sp.shopTagline.trim().slice(0, 160);
       if (sp.shopBio) publicPayload.shopBio = sp.shopBio.trim().slice(0, 800);
       if (sp.primaryCategory) publicPayload.primaryCategory = sp.primaryCategory.slice(0, 40);
@@ -299,10 +305,24 @@ export async function syncUserProfileToFirestore(user: UserPublic): Promise<void
       if (sp.pickupStationId) publicPayload.pickupStationId = sp.pickupStationId.trim().slice(0, 64);
       if (sp.returnPolicy) publicPayload.returnPolicy = sp.returnPolicy.trim().slice(0, 240);
       if (sp.businessHours) publicPayload.businessHours = sp.businessHours.trim().slice(0, 120);
+      if (sp.bannerUrl && !sp.bannerUrl.startsWith('data:')) {
+        publicPayload.bannerUrl = sp.bannerUrl.trim().slice(0, 600);
+      }
+      if (sp.logoUrl && !sp.logoUrl.startsWith('data:')) {
+        publicPayload.logoUrl = sp.logoUrl.trim().slice(0, 600);
+      }
+      if (sp.accentColor) publicPayload.accentColor = sp.accentColor.trim().slice(0, 16);
+      if (typeof sp.followerCount === 'number' && Number.isFinite(sp.followerCount)) {
+        publicPayload.followerCount = Math.max(0, Math.floor(sp.followerCount));
+      }
     }
     await setDoc(doc(db, 'users_public', uid), publicPayload, { merge: true });
   } catch (error) {
     logFirestoreWarning(error, OperationType.WRITE, publicPath);
+  }
+
+  if (user.shopProfile) {
+    void syncStorefrontToFirestore(user);
   }
 
   try {
@@ -356,6 +376,111 @@ export async function syncUserProfileToFirestore(user: UserPublic): Promise<void
     await setDoc(doc(db, 'users_private', uid), privatePayload, { merge: true });
   } catch (error) {
     logFirestoreWarning(error, OperationType.WRITE, privatePath);
+  }
+}
+
+export async function syncStorefrontToFirestore(user: UserPublic): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !user.shopProfile) return;
+  const uid = normalizeId(fbUser.uid);
+  const sp = user.shopProfile;
+  const docPath = `storefronts/${uid}`;
+
+  try {
+    const cleanShopName = (sp.shopName || `${user.displayName}'s Shop`).trim().slice(0, 80);
+    const payload: Record<string, unknown> = {
+      sellerUid: uid,
+      sellerId: normalizeId(user.id),
+      shopName: cleanShopName.length >= 2 ? cleanShopName : 'ecom Shop',
+      updatedAt: serverTimestamp(),
+    };
+    if (sp.shopSlug) payload.shopSlug = sp.shopSlug.trim().slice(0, 48);
+    if (sp.shopTagline) payload.shopTagline = sp.shopTagline.trim().slice(0, 160);
+    if (sp.shopBio) payload.shopBio = sp.shopBio.trim().slice(0, 800);
+    if (sp.primaryCategory) payload.primaryCategory = sp.primaryCategory.slice(0, 40);
+    if (sp.shopPhone) payload.shopPhone = sp.shopPhone.trim().slice(0, 32);
+    if (sp.shopWhatsapp) payload.shopWhatsapp = sp.shopWhatsapp.trim().slice(0, 32);
+    if (sp.shopEmail) payload.shopEmail = sp.shopEmail.trim().slice(0, 160);
+    if (sp.shopAddress) payload.shopAddress = sp.shopAddress.trim().slice(0, 200);
+    if (sp.pickupStationId) payload.pickupStationId = sp.pickupStationId.trim().slice(0, 64);
+    if (sp.returnPolicy) payload.returnPolicy = sp.returnPolicy.trim().slice(0, 240);
+    if (sp.businessHours) payload.businessHours = sp.businessHours.trim().slice(0, 120);
+    if (sp.bannerUrl && !sp.bannerUrl.startsWith('data:')) {
+      payload.bannerUrl = sp.bannerUrl.trim().slice(0, 600);
+    }
+    if (sp.bannerPreset) payload.bannerPreset = sp.bannerPreset.trim().slice(0, 60);
+    if (sp.logoUrl && !sp.logoUrl.startsWith('data:')) {
+      payload.logoUrl = sp.logoUrl.trim().slice(0, 600);
+    }
+    if (sp.accentColor) payload.accentColor = sp.accentColor.trim().slice(0, 16);
+    if (sp.heroHeadline) payload.heroHeadline = sp.heroHeadline.trim().slice(0, 140);
+    if (sp.heroSubtitle) payload.heroSubtitle = sp.heroSubtitle.trim().slice(0, 260);
+    if (sp.announcementBar) payload.announcementBar = sp.announcementBar.trim().slice(0, 160);
+    if (sp.layoutTheme) payload.layoutTheme = sp.layoutTheme;
+    if (Array.isArray(sp.storeCategories)) {
+      payload.storeCategories = sp.storeCategories.slice(0, 12).map((c, idx) => ({
+        id: String(c.id || `cat-${idx + 1}`).slice(0, 40),
+        name: String(c.name || '').slice(0, 48),
+        description: c.description ? String(c.description).slice(0, 140) : '',
+        sortOrder: typeof c.sortOrder === 'number' ? c.sortOrder : idx,
+      }));
+    }
+    if (Array.isArray(sp.featuredListingIds)) {
+      payload.featuredListingIds = sp.featuredListingIds
+        .filter((id) => typeof id === 'string')
+        .slice(0, 8)
+        .map((id) => id.slice(0, 64));
+    }
+    if (sp.featuredSectionTitle) {
+      payload.featuredSectionTitle = sp.featuredSectionTitle.trim().slice(0, 80);
+    }
+    if (Array.isArray(sp.sectionOrder)) {
+      payload.sectionOrder = sp.sectionOrder.slice(0, 6);
+    }
+    if (Array.isArray(sp.promotions)) {
+      payload.promotions = sp.promotions.slice(0, 12);
+    }
+    if (Array.isArray(sp.campaigns)) {
+      payload.campaigns = sp.campaigns.slice(0, 15);
+    }
+    if (typeof sp.followerCount === 'number' && Number.isFinite(sp.followerCount)) {
+      payload.followerCount = Math.max(0, Math.floor(sp.followerCount));
+    }
+
+    await setDoc(doc(db, 'storefronts', uid), payload, { merge: true });
+  } catch (error) {
+    logFirestoreWarning(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function toggleShopFollowInFirestore(params: {
+  sellerFirebaseUid?: string;
+  followerId: string;
+  followerName: string;
+  isFollowing: boolean;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !params.sellerFirebaseUid) return;
+  const sellerUid = normalizeId(params.sellerFirebaseUid);
+  const followerUid = normalizeId(fbUser.uid);
+  if (!sellerUid || !followerUid || sellerUid === followerUid) return;
+
+  const docPath = `storefronts/${sellerUid}/followers/${followerUid}`;
+  const docRef = doc(db, 'storefronts', sellerUid, 'followers', followerUid);
+  try {
+    if (params.isFollowing) {
+      await setDoc(docRef, {
+        sellerUid,
+        followerUid,
+        followerId: normalizeId(params.followerId),
+        followerName: (params.followerName || 'Member').trim().slice(0, 80),
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await deleteDoc(docRef);
+    }
+  } catch (error) {
+    logFirestoreWarning(error, OperationType.WRITE, docPath);
   }
 }
 
@@ -586,6 +711,15 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
       if (listing.identifiers?.upc) updatePayload.upc = listing.identifiers.upc.slice(0, 32);
       if (listing.identifiers?.ean) updatePayload.ean = listing.identifiers.ean.slice(0, 32);
       if (listing.identifiers?.isbn) updatePayload.isbn = listing.identifiers.isbn.slice(0, 32);
+      if (listing.storeCategoryId) {
+        updatePayload.storeCategoryId = listing.storeCategoryId.slice(0, 48);
+      }
+      if (typeof listing.isPromoted === 'boolean') {
+        updatePayload.isPromoted = listing.isPromoted;
+      }
+      if (typeof listing.promotedAdRate === 'number' && Number.isFinite(listing.promotedAdRate)) {
+        updatePayload.promotedAdRate = Math.max(0, Math.min(15, Math.round(listing.promotedAdRate)));
+      }
       await updateDoc(docRef, updatePayload);
     } else {
       const createPayload: Record<string, unknown> = {
@@ -648,6 +782,15 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
       if (listing.identifiers?.upc) createPayload.upc = listing.identifiers.upc.slice(0, 32);
       if (listing.identifiers?.ean) createPayload.ean = listing.identifiers.ean.slice(0, 32);
       if (listing.identifiers?.isbn) createPayload.isbn = listing.identifiers.isbn.slice(0, 32);
+      if (listing.storeCategoryId) {
+        createPayload.storeCategoryId = listing.storeCategoryId.slice(0, 48);
+      }
+      if (typeof listing.isPromoted === 'boolean') {
+        createPayload.isPromoted = listing.isPromoted;
+      }
+      if (typeof listing.promotedAdRate === 'number' && Number.isFinite(listing.promotedAdRate)) {
+        createPayload.promotedAdRate = Math.max(0, Math.min(15, Math.round(listing.promotedAdRate)));
+      }
       await setDoc(docRef, createPayload);
     }
   } catch (error) {
@@ -1340,6 +1483,11 @@ function hydrateListingDoc(raw: Record<string, unknown>): Listing | null {
     },
     choices: choices.length > 0 ? choices : undefined,
     specifics,
+    storeCategoryId:
+      typeof raw.storeCategoryId === 'string' ? raw.storeCategoryId : undefined,
+    isPromoted: typeof raw.isPromoted === 'boolean' ? raw.isPromoted : undefined,
+    promotedAdRate:
+      typeof raw.promotedAdRate === 'number' ? raw.promotedAdRate : undefined,
     watcherIds: Array.isArray(raw.watcherIds)
       ? raw.watcherIds.filter((w): w is string => typeof w === 'string')
       : [],
@@ -1523,6 +1671,7 @@ function hydratePublicShopDoc(raw: Record<string, unknown>): UserPublic | null {
             typeof raw.shopName === 'string' && raw.shopName
               ? raw.shopName
               : `${raw.displayName}'s Shop`,
+          shopSlug: typeof raw.shopSlug === 'string' ? raw.shopSlug : undefined,
           shopTagline: typeof raw.shopTagline === 'string' ? raw.shopTagline : undefined,
           shopBio: typeof raw.shopBio === 'string' ? raw.shopBio : undefined,
           primaryCategory:
@@ -1537,27 +1686,131 @@ function hydratePublicShopDoc(raw: Record<string, unknown>): UserPublic | null {
             typeof raw.pickupStationId === 'string' ? raw.pickupStationId : undefined,
           returnPolicy: typeof raw.returnPolicy === 'string' ? raw.returnPolicy : undefined,
           businessHours: typeof raw.businessHours === 'string' ? raw.businessHours : undefined,
+          bannerUrl: typeof raw.bannerUrl === 'string' ? raw.bannerUrl : undefined,
+          logoUrl: typeof raw.logoUrl === 'string' ? raw.logoUrl : undefined,
+          accentColor: typeof raw.accentColor === 'string' ? raw.accentColor : undefined,
+          followerCount: typeof raw.followerCount === 'number' ? raw.followerCount : undefined,
         }
       : undefined,
   };
 }
 
+function mergeStorefrontIntoShopProfile(
+  base: ShopProfile | undefined,
+  raw: Record<string, unknown>
+): ShopProfile {
+  return {
+    ...(base || { shopName: String(raw.shopName || 'ecom Shop') }),
+    shopName:
+      typeof raw.shopName === 'string' && raw.shopName
+        ? raw.shopName
+        : base?.shopName || 'ecom Shop',
+    shopSlug: typeof raw.shopSlug === 'string' ? raw.shopSlug : base?.shopSlug,
+    shopTagline: typeof raw.shopTagline === 'string' ? raw.shopTagline : base?.shopTagline,
+    shopBio: typeof raw.shopBio === 'string' ? raw.shopBio : base?.shopBio,
+    primaryCategory:
+      typeof raw.primaryCategory === 'string'
+        ? (raw.primaryCategory as Exclude<CategoryId, 'all'> | 'multi')
+        : base?.primaryCategory,
+    shopPhone: typeof raw.shopPhone === 'string' ? raw.shopPhone : base?.shopPhone,
+    shopWhatsapp: typeof raw.shopWhatsapp === 'string' ? raw.shopWhatsapp : base?.shopWhatsapp,
+    shopEmail: typeof raw.shopEmail === 'string' ? raw.shopEmail : base?.shopEmail,
+    shopAddress: typeof raw.shopAddress === 'string' ? raw.shopAddress : base?.shopAddress,
+    pickupStationId:
+      typeof raw.pickupStationId === 'string' ? raw.pickupStationId : base?.pickupStationId,
+    returnPolicy: typeof raw.returnPolicy === 'string' ? raw.returnPolicy : base?.returnPolicy,
+    businessHours: typeof raw.businessHours === 'string' ? raw.businessHours : base?.businessHours,
+    bannerUrl: typeof raw.bannerUrl === 'string' ? raw.bannerUrl : base?.bannerUrl,
+    bannerPreset: typeof raw.bannerPreset === 'string' ? raw.bannerPreset : base?.bannerPreset,
+    logoUrl: typeof raw.logoUrl === 'string' ? raw.logoUrl : base?.logoUrl,
+    accentColor: typeof raw.accentColor === 'string' ? raw.accentColor : base?.accentColor,
+    heroHeadline: typeof raw.heroHeadline === 'string' ? raw.heroHeadline : base?.heroHeadline,
+    heroSubtitle: typeof raw.heroSubtitle === 'string' ? raw.heroSubtitle : base?.heroSubtitle,
+    announcementBar:
+      typeof raw.announcementBar === 'string' ? raw.announcementBar : base?.announcementBar,
+    layoutTheme:
+      typeof raw.layoutTheme === 'string'
+        ? (raw.layoutTheme as StorefrontLayoutTheme)
+        : base?.layoutTheme,
+    storeCategories: Array.isArray(raw.storeCategories)
+      ? (raw.storeCategories as StoreCategory[])
+      : base?.storeCategories,
+    featuredListingIds: Array.isArray(raw.featuredListingIds)
+      ? (raw.featuredListingIds as string[])
+      : base?.featuredListingIds,
+    featuredSectionTitle:
+      typeof raw.featuredSectionTitle === 'string'
+        ? raw.featuredSectionTitle
+        : base?.featuredSectionTitle,
+    sectionOrder: Array.isArray(raw.sectionOrder)
+      ? (raw.sectionOrder as ('featured' | 'promotions' | 'categories' | 'catalog')[])
+      : base?.sectionOrder,
+    promotions: Array.isArray(raw.promotions)
+      ? (raw.promotions as StorePromotion[])
+      : base?.promotions,
+    campaigns: Array.isArray(raw.campaigns)
+      ? (raw.campaigns as StorefrontCampaign[])
+      : base?.campaigns,
+    followerCount:
+      typeof raw.followerCount === 'number' ? raw.followerCount : base?.followerCount,
+  };
+}
+
 export function subscribePublicShops(onShops: (shops: UserPublic[]) => void): () => void {
+  let publicUsers: UserPublic[] = [];
+  const storefrontByUid = new Map<string, Record<string, unknown>>();
+
+  const emitMerged = () => {
+    if (publicUsers.length === 0) return;
+    const merged = publicUsers.map((user) => {
+      const sf = user.firebaseUid ? storefrontByUid.get(user.firebaseUid) : undefined;
+      if (!sf) return user;
+      return {
+        ...user,
+        shopProfile: mergeStorefrontIntoShopProfile(user.shopProfile, sf),
+      };
+    });
+    onShops(merged);
+  };
+
   const shopsQuery = query(collection(db, 'users_public'), limit(100));
-  return onSnapshot(
+  const unsubPublic = onSnapshot(
     shopsQuery,
     (snap) => {
       const hydrated = snap.docs
         .map((d) => hydratePublicShopDoc(d.data() as Record<string, unknown>))
         .filter((x): x is UserPublic => Boolean(x));
       if (hydrated.length > 0) {
-        onShops(hydrated);
+        publicUsers = hydrated;
+        emitMerged();
       }
     },
     (error) => {
       logFirestoreWarning(error, OperationType.LIST, 'users_public');
     }
   );
+
+  const storefrontsQuery = query(collection(db, 'storefronts'), limit(100));
+  const unsubStorefronts = onSnapshot(
+    storefrontsQuery,
+    (snap) => {
+      storefrontByUid.clear();
+      for (const d of snap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        const sellerUid = typeof data.sellerUid === 'string' ? data.sellerUid : d.id;
+        storefrontByUid.set(sellerUid, data);
+      }
+      emitMerged();
+    },
+    (error) => {
+      logFirestoreWarning(error, OperationType.LIST, 'storefronts');
+    }
+  );
+
+  return () => {
+    unsubPublic();
+    unsubStorefronts();
+  };
 }
 
 export function subscribePublicListings(
