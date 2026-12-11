@@ -36,7 +36,10 @@ import {
   consumeGoogleRedirectResult,
   deleteListingFromFirestore,
   ensureFirebaseEmailSession,
+  getCurrentFirebaseIdToken,
+  hydrateUserProfileFromFirestore,
   markReminderReadInFirestore,
+  persistGoogleTermsInFirestore,
   readFirestoreTermsAcceptance,
   removePushSubscriptionFromFirestore,
   signOutFirebase,
@@ -61,6 +64,7 @@ import {
   uploadMediaToFirebaseStorage,
 } from './firebase';
 import { useMarketplaceSocket } from './hooks/useMarketplaceSocket';
+import { handleServerBuildId } from './utils/appVersion';
 import {
   CUSTOMER_CARE_EMAIL,
   ECOM_TERMS_VERSION,
@@ -550,12 +554,56 @@ export default function App() {
         }
 
         if (res.ok && data.user && typeof data.token === 'string') {
+          const baseUser = data.user as UserPublic;
+          const targetUid = fbUid || auth.currentUser?.uid || baseUser.firebaseUid || '';
+          const hydratedUser = targetUid
+            ? await hydrateUserProfileFromFirestore(targetUid, baseUser)
+            : baseUser;
+          if (!active) return;
           useFirebaseBearerRef.current = Boolean(data.useFirebaseBearerToken);
           setToken(data.token);
-          setCurrentUser(data.user as UserPublic);
-          syncUserProfileToFirestore(data.user as UserPublic).catch(() => {});
+          setCurrentUser(hydratedUser);
+          syncUserProfileToFirestore(hydratedUser).catch(() => {});
         } else if (res.status === 400 && data.requiresTermsAcceptance) {
           openAuthModal('accept the updated ecom User Agreement & Policies to continue');
+        } else if ((res.status === 404 || res.status >= 500) && auth.currentUser) {
+          const targetUid = fbUid || auth.currentUser.uid;
+          const savedTermsVersion = await readFirestoreTermsAcceptance(targetUid);
+          if (!active || !savedTermsVersion) return;
+          const displayName =
+            auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'ecom Member';
+          const initials =
+            displayName
+              .split(/\s+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((p) => p[0]?.toUpperCase() || '')
+              .join('') || 'EC';
+          const fallbackUser: UserPublic = {
+            id: `fb-${targetUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`,
+            firebaseUid: targetUid,
+            username: (auth.currentUser.email || targetUid).split('@')[0] || 'member',
+            displayName,
+            email: auth.currentUser.email || '',
+            phone: '',
+            whatsapp: '',
+            avatarInitials: initials,
+            location: 'Worldwide',
+            availablePayoutBalance: 0,
+            totalWithdrawnToBank: 0,
+            feedbackScore: 0,
+            positivePercent: 100,
+            itemsSold: 0,
+            memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+            termsAcceptedVersion: savedTermsVersion,
+            termsAcceptedAt: Date.now(),
+          };
+          const hydratedUser = await hydrateUserProfileFromFirestore(targetUid, fallbackUser);
+          if (!active) return;
+          useFirebaseBearerRef.current = true;
+          setToken(idToken);
+          setCurrentUser(hydratedUser);
+          syncUserProfileToFirestore(hydratedUser).catch(() => {});
         }
       } catch {
         // Ignore silent restore errors
@@ -992,6 +1040,9 @@ export default function App() {
 
       switch (event.type) {
         case 'sync:init': {
+          if (event.payload.buildId) {
+            handleServerBuildId(event.payload.buildId);
+          }
           if (typeof event.payload.resetAt === 'number') {
             applyResetEpoch(event.payload.resetAt);
           }
@@ -1560,6 +1611,51 @@ export default function App() {
     termsAccepted = true,
     termsVersion = ECOM_TERMS_VERSION
   ) => {
+    const completeFallbackLogin = async (): Promise<{ ok: boolean; error?: string }> => {
+      const fbUser = auth.currentUser;
+      if (!fbUser || !termsAccepted) {
+        return {
+          ok: false,
+          error: 'Could not reach authentication server. Please check your connection.',
+        };
+      }
+      const displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'ecom Member';
+      const initials =
+        displayName
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((p) => p[0]?.toUpperCase() || '')
+          .join('') || 'EC';
+      const baseUser: UserPublic = {
+        id: `fb-${fbUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`,
+        firebaseUid: fbUser.uid,
+        username: (fbUser.email || fbUser.uid).split('@')[0] || 'member',
+        displayName,
+        email: fbUser.email || '',
+        phone: '',
+        whatsapp: '',
+        avatarInitials: initials,
+        location: 'Worldwide',
+        availablePayoutBalance: 0,
+        totalWithdrawnToBank: 0,
+        feedbackScore: 0,
+        positivePercent: 100,
+        itemsSold: 0,
+        memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+        termsAcceptedVersion: termsVersion,
+        termsAcceptedAt: Date.now(),
+      };
+      const hydratedUser = await hydrateUserProfileFromFirestore(fbUser.uid, baseUser);
+      await persistGoogleTermsInFirestore(hydratedUser.termsAcceptedVersion || termsVersion, hydratedUser);
+      useFirebaseBearerRef.current = true;
+      explicitLogoutRef.current = false;
+      setToken(idToken);
+      setCurrentUser(hydratedUser);
+      syncUserProfileToFirestore(hydratedUser).catch(() => {});
+      return { ok: true };
+    };
+
     let res: Response;
     try {
       res = await fetch('/api/auth/firebase', {
@@ -1568,43 +1664,7 @@ export default function App() {
         body: JSON.stringify({ idToken, termsAccepted, termsVersion }),
       });
     } catch {
-      const fbUser = auth.currentUser;
-      if (fbUser && termsAccepted) {
-        const displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'ecom Member';
-        const initials =
-          displayName
-            .split(/\s+/)
-            .filter(Boolean)
-            .slice(0, 2)
-            .map((p) => p[0]?.toUpperCase() || '')
-            .join('') || 'EC';
-        const fallbackUser: UserPublic = {
-          id: `fb-${fbUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`,
-          firebaseUid: fbUser.uid,
-          username: (fbUser.email || fbUser.uid).split('@')[0] || 'member',
-          displayName,
-          email: fbUser.email || '',
-          phone: '',
-          whatsapp: '',
-          avatarInitials: initials,
-          location: 'Worldwide',
-          availablePayoutBalance: 0,
-          totalWithdrawnToBank: 0,
-          feedbackScore: 0,
-          positivePercent: 100,
-          itemsSold: 0,
-          memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-          termsAcceptedVersion: termsVersion,
-          termsAcceptedAt: Date.now(),
-        };
-        useFirebaseBearerRef.current = true;
-        explicitLogoutRef.current = false;
-        setToken(idToken);
-        setCurrentUser(fallbackUser);
-        syncUserProfileToFirestore(fallbackUser).catch(() => {});
-        return { ok: true };
-      }
-      return { ok: false, error: 'Could not reach authentication server. Please check your connection.' };
+      return await completeFallbackLogin();
     }
 
     const rawText = await res.text();
@@ -1622,6 +1682,9 @@ export default function App() {
     }
 
     if (!res.ok) {
+      if ((res.status === 404 || res.status >= 500) && auth.currentUser && termsAccepted) {
+        return await completeFallbackLogin();
+      }
       return {
         ok: false,
         error:
@@ -1633,14 +1696,28 @@ export default function App() {
     }
 
     if (!data.token || !data.user) {
+      if (auth.currentUser && termsAccepted) {
+        return await completeFallbackLogin();
+      }
       return { ok: false, error: 'Invalid response from authentication server.' };
+    }
+
+    const targetUid = auth.currentUser?.uid || data.user.firebaseUid || '';
+    const hydratedUser = targetUid
+      ? await hydrateUserProfileFromFirestore(targetUid, data.user)
+      : data.user;
+    if (termsAccepted) {
+      persistGoogleTermsInFirestore(
+        hydratedUser.termsAcceptedVersion || termsVersion,
+        hydratedUser
+      ).catch(() => {});
     }
 
     useFirebaseBearerRef.current = Boolean(data.useFirebaseBearerToken);
     explicitLogoutRef.current = false;
     setToken(data.token);
-    setCurrentUser(data.user);
-    syncUserProfileToFirestore(data.user).catch(() => {});
+    setCurrentUser(hydratedUser);
+    syncUserProfileToFirestore(hydratedUser).catch(() => {});
     if (data.emailNotification) {
       const eml = data.emailNotification;
       setEmailLogs((prev) => [eml, ...prev]);
@@ -2111,57 +2188,232 @@ export default function App() {
     }
   };
 
+  const parseJsonSafe = async (res: Response): Promise<Record<string, unknown>> => {
+    try {
+      const raw = await res.text();
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const fetchWithAuthRetry = async (
+    url: string,
+    init: RequestInit,
+    baseHeaders: Record<string, string> = {}
+  ): Promise<Response> => {
+    const buildHeaders = async (forceRefresh: boolean): Promise<Record<string, string>> => {
+      const fbToken = auth.currentUser ? await getCurrentFirebaseIdToken(forceRefresh) : null;
+      const bearer = useFirebaseBearerRef.current && fbToken ? fbToken : tokenRef.current || fbToken || '';
+      if (forceRefresh && useFirebaseBearerRef.current && fbToken && fbToken !== tokenRef.current) {
+        setToken(fbToken);
+      }
+      const headers: Record<string, string> = { ...baseHeaders };
+      if (bearer) {
+        headers.Authorization = `Bearer ${bearer}`;
+      }
+      if (fbToken) {
+        headers['X-Firebase-Token'] = fbToken;
+      }
+      return headers;
+    };
+
+    const firstHeaders = await buildHeaders(false);
+    const firstRes = await fetch(url, { ...init, headers: firstHeaders });
+    if (firstRes.status === 401 && auth.currentUser) {
+      const retryHeaders = await buildHeaders(true);
+      return fetch(url, { ...init, headers: retryHeaders });
+    }
+    return firstRes;
+  };
+
   const handleUploadMedia = async (
     blob: Blob,
     filename?: string,
     folder: 'listings' | 'orders' = 'listings'
   ) => {
-    if (!token) {
+    if (!token && !auth.currentUser) {
       setAuthModalOpen(true);
       return { ok: false, error: 'Sign in required.' };
     }
-    // Prefer Firebase Cloud Storage so uploaded photos work across any device
-    const cloudUpload = await uploadMediaToFirebaseStorage(blob, folder, filename);
-    if (cloudUpload.ok) {
-      return cloudUpload;
-    }
+    try {
+      // Try Firebase Cloud Storage first (fast circuit-breaker protected), then server binary upload
+      const cloudUpload = await uploadMediaToFirebaseStorage(blob, folder, filename);
+      if (cloudUpload.ok) {
+        return cloudUpload;
+      }
 
-    const cleanMime = (blob.type || 'application/octet-stream').split(';')[0].trim();
-    const res = await fetch('/api/uploads/media', {
-      method: 'POST',
-      headers: {
-        'Content-Type': cleanMime || 'application/octet-stream',
-        Authorization: `Bearer ${token}`,
-      },
-      body: blob,
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    return {
-      ok: true,
-      url: data.url as string,
-      kind: data.kind as 'image' | 'video',
-    };
+      const cleanMime = (blob.type || 'application/octet-stream').split(';')[0].trim();
+      const res = await fetchWithAuthRetry(
+        '/api/uploads/media',
+        { method: 'POST', body: blob },
+        { 'Content-Type': cleanMime || 'application/octet-stream' }
+      );
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        if (res.status === 413) {
+          return {
+            ok: false,
+            error: 'File is too large to upload. Please select a smaller photo or video.',
+          };
+        }
+        return {
+          ok: false,
+          error:
+            (typeof data.error === 'string' && data.error) ||
+            `Upload failed (${res.status}). Please try again.`,
+        };
+      }
+      return {
+        ok: true,
+        url: data.url as string,
+        kind: (data.kind as 'image' | 'video') || 'image',
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'Network error uploading media. Please check your connection and try again.',
+      };
+    }
   };
 
   const handlePublishListing = async (payload: Record<string, unknown>) => {
-    if (!token) {
+    if (!token && !auth.currentUser) {
       openAuthModal('sell an item on ecom');
       return { ok: false, error: 'Account required to continue.' };
     }
-    const res = await fetch('/api/listings', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    const created = data.listing as Listing;
-    syncListingToFirestore(created).catch(() => {});
-    return { ok: true, listing: created };
+
+    const upsertPublishedListing = (created: Listing) => {
+      setListings((prev) =>
+        prev.some((l) => l.id === created.id)
+          ? prev.map((l) => (l.id === created.id ? created : l))
+          : [created, ...prev]
+      );
+      if (created.status === 'active') {
+        setCategoryCounts((prev) => ({
+          ...prev,
+          [created.category]: (prev[created.category] || 0) + 1,
+        }));
+      }
+    };
+
+    const tryDirectFirestorePublish = async (): Promise<
+      { ok: true; listing: Listing } | { ok: false; error: string } | null
+    > => {
+      if (!currentUserRef.current || !auth.currentUser) return null;
+      const seller = currentUserRef.current;
+      const now = Date.now();
+      const format =
+        payload.format === 'auction' || payload.format === 'both' || payload.format === 'buy_it_now'
+          ? payload.format
+          : 'buy_it_now';
+      const startPrice = Math.max(1, Number(payload.startingBid ?? payload.buyItNowPrice ?? 0));
+      const binPrice =
+        format === 'auction'
+          ? undefined
+          : typeof payload.buyItNowPrice === 'number' && payload.buyItNowPrice > 0
+          ? payload.buyItNowPrice
+          : startPrice;
+      const cat =
+        typeof payload.category === 'string' &&
+        VALID_CATEGORY_IDS.includes(payload.category as Exclude<CategoryId, 'all'>)
+          ? (payload.category as Exclude<CategoryId, 'all'>)
+          : 'electronics';
+      const fallbackId = `lst-${Math.random().toString(36).slice(2, 10)}`;
+      const fallbackListing: Listing = {
+        id: fallbackId,
+        itemCode: `EM-${cat.slice(0, 3).toUpperCase()}-${fallbackId.slice(-6).toUpperCase()}`,
+        title: String(payload.title || '').trim().slice(0, 160),
+        subtitle: String(payload.subtitle || '').trim().slice(0, 200),
+        description: String(payload.description || '').trim().slice(0, 4000),
+        category: cat,
+        condition: (payload.condition as Listing['condition']) || 'Pre-owned',
+        format,
+        acceptsOffers: Boolean(payload.acceptsOffers),
+        allowsLocalPickup: Boolean(payload.allowsLocalPickup),
+        deliveryMethods: Array.isArray(payload.deliveryMethods)
+          ? (payload.deliveryMethods as Listing['deliveryMethods'])
+          : ['pickup_station', 'door_delivery'],
+        pickupCity: String(payload.pickupCity || seller.location || '').slice(0, 120),
+        startingBid: startPrice,
+        currentBid: binPrice ?? startPrice,
+        buyItNowPrice: binPrice,
+        bidCount: 0,
+        stock: Math.max(1, Math.floor(Number(payload.stock ?? 1))),
+        soldCount: 0,
+        shippingCost: Math.max(0, Number(payload.shippingCost ?? 0)),
+        shippingService: String(payload.shippingService || 'Courier or Meetup').slice(0, 80),
+        returnsPolicy: String(payload.returnsPolicy || 'Held safely until delivery').slice(0, 240),
+        location: seller.shopProfile?.shopAddress || seller.location,
+        sellerId: seller.id,
+        sellerFirebaseUid: auth.currentUser.uid,
+        sellerName: seller.displayName,
+        sellerShopName: seller.shopProfile?.shopName,
+        sellerShopTagline: seller.shopProfile?.shopTagline,
+        sellerPhone: seller.shopProfile?.shopPhone || seller.phone,
+        sellerWhatsapp: seller.shopProfile?.shopWhatsapp || seller.whatsapp,
+        sellerEmail: seller.shopProfile?.shopEmail || seller.email,
+        sellerFeedbackPercent: seller.positivePercent,
+        sellerFeedbackCount: seller.feedbackScore,
+        images: Array.isArray(payload.images) ? (payload.images as string[]).slice(0, 6) : [],
+        videoUrl: typeof payload.videoUrl === 'string' ? payload.videoUrl : undefined,
+        choices: Array.isArray(payload.choices)
+          ? (payload.choices as Listing['choices'])
+          : undefined,
+        specifics:
+          payload.specifics && typeof payload.specifics === 'object'
+            ? (payload.specifics as Record<string, string>)
+            : {},
+        watcherIds: [],
+        endsAt: now + Math.max(1, Number(payload.durationHours ?? 48)) * 3600 * 1000,
+        createdAt: now,
+        status: 'active',
+        bids: [],
+      };
+      const saved = await syncListingToFirestore(fallbackListing);
+      if (!saved) return null;
+      upsertPublishedListing(fallbackListing);
+      return { ok: true, listing: fallbackListing };
+    };
+
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/listings',
+        { method: 'POST', body: JSON.stringify(payload) },
+        { 'Content-Type': 'application/json' }
+      );
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        if (res.status === 404 || res.status >= 500) {
+          const fallback = await tryDirectFirestorePublish();
+          if (fallback) return fallback;
+        }
+        return {
+          ok: false,
+          error:
+            (typeof data.error === 'string' && data.error) ||
+            (res.status === 401
+              ? 'Your session expired. Please sign in again to publish.'
+              : `Could not publish listing (${res.status}).`),
+        };
+      }
+      const created = data.listing as Listing | undefined;
+      if (!created || !created.id) {
+        return { ok: false, error: 'Server returned an incomplete listing response.' };
+      }
+      upsertPublishedListing(created);
+      syncListingToFirestore(created).catch(() => {});
+      return { ok: true, listing: created };
+    } catch {
+      const fallback = await tryDirectFirestorePublish();
+      if (fallback) return fallback;
+      return {
+        ok: false,
+        error: 'Network error while publishing. Please check your connection and try again.',
+      };
+    }
   };
 
   const handleUpdateInventory = async (
@@ -2174,47 +2426,59 @@ export default function App() {
       durationHours?: number;
     }
   ) => {
-    if (!token) return { ok: false, error: 'Sign in required.' };
-    const res = await fetch(`/api/listings/${encodeURIComponent(listingId)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    if (data.listing) {
-      const updated = data.listing as Listing;
-      setListings((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-      syncListingToFirestore(updated).catch(() => {});
+    if (!token && !auth.currentUser) return { ok: false, error: 'Sign in required.' };
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/listings/${encodeURIComponent(listingId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) },
+        { 'Content-Type': 'application/json' }
+      );
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (typeof data.error === 'string' && data.error) || 'Could not update listing.',
+        };
+      }
+      if (data.listing) {
+        const updated = data.listing as Listing;
+        setListings((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        syncListingToFirestore(updated).catch(() => {});
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error updating listing.' };
     }
-    return { ok: true };
   };
 
   const handleUpdateListingFull = async (
     listingId: string,
     payload: Record<string, unknown>
   ) => {
-    if (!token) return { ok: false, error: 'Sign in required.' };
-    const res = await fetch(`/api/listings/${encodeURIComponent(listingId)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    if (data.listing) {
-      const updated = data.listing as Listing;
-      setListings((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
-      syncListingToFirestore(updated).catch(() => {});
-      return { ok: true, listing: updated };
+    if (!token && !auth.currentUser) return { ok: false, error: 'Sign in required.' };
+    try {
+      const res = await fetchWithAuthRetry(
+        `/api/listings/${encodeURIComponent(listingId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) },
+        { 'Content-Type': 'application/json' }
+      );
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (typeof data.error === 'string' && data.error) || 'Could not save listing changes.',
+        };
+      }
+      if (data.listing) {
+        const updated = data.listing as Listing;
+        setListings((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+        syncListingToFirestore(updated).catch(() => {});
+        return { ok: true, listing: updated };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error saving listing changes.' };
     }
-    return { ok: true };
   };
 
   const handleBulkUpdateListings = async (
@@ -2222,41 +2486,57 @@ export default function App() {
     action: 'activate' | 'pause' | 'restock_plus' | 'discount_percent',
     value?: number
   ) => {
-    if (!token) return { ok: false, error: 'Sign in required.' };
-    const res = await fetch('/api/listings/bulk', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ listingIds, action, value }),
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    const updatedList = (data.updated || []) as Listing[];
-    if (updatedList.length > 0) {
-      const byId = new Map(updatedList.map((u) => [u.id, u]));
-      setListings((prev) => prev.map((l) => byId.get(l.id) ?? l));
-      for (const u of updatedList) {
-        syncListingToFirestore(u).catch(() => {});
+    if (!token && !auth.currentUser) return { ok: false, error: 'Sign in required.' };
+    try {
+      const res = await fetchWithAuthRetry(
+        '/api/listings/bulk',
+        { method: 'POST', body: JSON.stringify({ listingIds, action, value }) },
+        { 'Content-Type': 'application/json' }
+      );
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (typeof data.error === 'string' && data.error) || 'Could not apply bulk update.',
+        };
       }
+      const updatedList = (data.updated || []) as Listing[];
+      if (updatedList.length > 0) {
+        const byId = new Map(updatedList.map((u) => [u.id, u]));
+        setListings((prev) => prev.map((l) => byId.get(l.id) ?? l));
+        for (const u of updatedList) {
+          syncListingToFirestore(u).catch(() => {});
+        }
+      }
+      return { ok: true, updated: updatedList };
+    } catch {
+      return { ok: false, error: 'Network error applying bulk update.' };
     }
-    return { ok: true, updated: updatedList };
   };
 
   const handleDeleteListing = async (listingId: string) => {
-    if (!token) return { ok: false, error: 'Sign in required.' };
-    const res = await fetch(`/api/listings/${encodeURIComponent(listingId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
-    setListings((prev) => prev.filter((l) => l.id !== listingId));
-    setCart((prev) => prev.filter((c) => c.listingId !== listingId));
-    if (data.categoryCounts) setCategoryCounts(data.categoryCounts);
-    deleteListingFromFirestore(listingId).catch(() => {});
-    return { ok: true };
+    if (!token && !auth.currentUser) return { ok: false, error: 'Sign in required.' };
+    try {
+      const res = await fetchWithAuthRetry(`/api/listings/${encodeURIComponent(listingId)}`, {
+        method: 'DELETE',
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (typeof data.error === 'string' && data.error) || 'Could not delete listing.',
+        };
+      }
+      setListings((prev) => prev.filter((l) => l.id !== listingId));
+      setCart((prev) => prev.filter((c) => c.listingId !== listingId));
+      if (data.categoryCounts) {
+        setCategoryCounts(data.categoryCounts as Record<string, number>);
+      }
+      deleteListingFromFirestore(listingId).catch(() => {});
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error deleting listing.' };
+    }
   };
 
   const handleAddToCart = useCallback(
@@ -2872,6 +3152,10 @@ export default function App() {
         unreadMessages={unreadMessagesCount}
         watchlistCount={watchedIds.size}
         activeOrdersCount={activeBuyerOrdersCount}
+        listings={listings}
+        shopsById={shopsById}
+        onSelectListing={handleSelectListing}
+        onViewSeller={(sid) => setSellerModalId(sid)}
       />
 
       {currentUser && userReminders.some((r) => !r.readAt) && (
@@ -2978,6 +3262,7 @@ export default function App() {
               setSellerTab('overview');
               setRoute('sell');
             }}
+            onViewSeller={(sid) => setSellerModalId(sid)}
             onOpenCare={(tab) => openCareModal(tab || 'faq')}
           />
         )}

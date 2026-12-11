@@ -90,6 +90,8 @@ export interface PaginatedListingsResponse {
   hasMore: boolean;
   categoryCounts: Record<string, number>;
   sort?: string;
+  relaxedMatch?: boolean;
+  didYouMean?: string;
   serverTime: number;
 }
 
@@ -826,6 +828,7 @@ export type WsServerEvent =
         viewerCounts: Record<string, number>;
         serverTime: number;
         resetAt?: number;
+        buildId?: string;
       };
     }
   | { type: 'presence:update'; payload: { onlineCount: number } }

@@ -1,6 +1,14 @@
 import { Bell, ChevronDown, ChevronUp, ExternalLink, FileCheck2, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { auth, getCurrentFirebaseIdToken, isEmbeddedIframe, signInWithGooglePopup } from '../firebase';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  auth,
+  getCurrentFirebaseIdToken,
+  isEmbeddedIframe,
+  persistGoogleTermsInFirestore,
+  signInWithGooglePopup,
+  subscribeFirebaseAuth,
+} from '../firebase';
 import {
   ECOM_TERMS_VERSION,
   ECOM_USER_AGREEMENT_SECTIONS,
@@ -115,6 +123,13 @@ export function AuthModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+
+  useEffect(() => {
+    return subscribeFirebaseAuth((fbUser) => {
+      setFirebaseUser(fbUser);
+    });
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -122,6 +137,7 @@ export function AuthModal({
       setNotice(null);
       setNeedsPolicyHighlight(false);
       setPopupBlockedInIframe(false);
+      setFirebaseUser(auth.currentUser);
       if (!currentUser) {
         setTermsAgreed(false);
       }
@@ -169,6 +185,7 @@ export function AuthModal({
         setError('Your Google session expired. Please click "Continue with Google" below.');
         return;
       }
+      void persistGoogleTermsInFirestore(ECOM_TERMS_VERSION);
       const existingRes = await onFirebaseLogin(existingIdToken, true, ECOM_TERMS_VERSION);
       if (existingRes.ok) {
         onClose();
@@ -202,6 +219,7 @@ export function AuthModal({
       if (authReason && authReason.toLowerCase().includes('user agreement')) {
         const existingIdToken = await getCurrentFirebaseIdToken(true);
         if (existingIdToken) {
+          void persistGoogleTermsInFirestore(ECOM_TERMS_VERSION);
           const existingRes = await onFirebaseLogin(existingIdToken, true, ECOM_TERMS_VERSION);
           if (existingRes.ok) {
             onClose();
@@ -213,6 +231,7 @@ export function AuthModal({
       if (redirected || !idToken) {
         return;
       }
+      void persistGoogleTermsInFirestore(ECOM_TERMS_VERSION);
       const res = await onFirebaseLogin(idToken, true, ECOM_TERMS_VERSION);
       if (res.ok) {
         onClose();
@@ -756,17 +775,22 @@ export function AuthModal({
               </label>
             </div>
 
-            {auth.currentUser && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleContinueExistingFirebaseUser}
-                className="w-full py-2.5 px-4 bg-[#0064D2] hover:bg-[#0052ad] disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors"
-              >
-                {busy
-                  ? 'Signing in...'
-                  : `Continue as ${auth.currentUser.email || auth.currentUser.displayName || 'active Google account'}`}
-              </button>
+            {(firebaseUser || auth.currentUser) && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleContinueExistingFirebaseUser}
+                  className="w-full py-2.5 px-4 bg-[#0064D2] hover:bg-[#0052ad] disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors"
+                >
+                  {busy
+                    ? 'Connecting Firebase session...'
+                    : `Continue as ${(firebaseUser || auth.currentUser)?.email || (firebaseUser || auth.currentUser)?.displayName || 'active Google account'}`}
+                </button>
+                <p className="text-[11px] text-emerald-700 text-center">
+                  Google account connected to Firebase Auth — click above to continue or switch accounts below.
+                </p>
+              </div>
             )}
 
             <button
@@ -775,7 +799,11 @@ export function AuthModal({
               onClick={handleGoogleSignIn}
               className="w-full py-2.5 px-4 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-900 text-sm font-semibold rounded-lg transition-colors"
             >
-              {busy ? 'Connecting to Google...' : 'Continue with Google'}
+              {busy
+                ? 'Connecting to Google...'
+                : firebaseUser || auth.currentUser
+                ? 'Switch / Continue with Google Account'
+                : 'Continue with Google'}
             </button>
 
             {(error || popupBlockedInIframe) && (

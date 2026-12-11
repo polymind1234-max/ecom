@@ -319,7 +319,7 @@ export function HomePage({
           )}
         </section>
 
-        {/* Big Sliding Variation 5 Feature & Live Product Ad Carousel */}
+        {/* Big Sliding Variation 5 Feature & Live Product Ad Carousel (Full-Screen Edge-to-Edge) */}
         <SlidingMarketplaceAd
           placement="home"
           listings={listings}
@@ -440,9 +440,9 @@ export function HomePage({
             </span>
           </div>
 
-          {/* Primary Campaign Feature Ad (Variation 5 split — image completely unobstructed) */}
-          <article className="bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg overflow-hidden text-[#191919] grid grid-cols-1 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-6 p-6 sm:p-10 flex flex-col justify-center space-y-3.5 min-w-0">
+          {/* Primary Campaign Feature Ad (Full-Screen Edge-to-Edge split — image completely unobstructed) */}
+          <article className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-y border-[#e5e5e5] overflow-hidden text-[#191919] grid grid-cols-1 lg:grid-cols-12 items-stretch">
+            <div className="lg:col-span-6 px-5 sm:px-10 lg:pl-[max(2.5rem,calc((100vw-1280px)/2+1.5rem))] lg:pr-12 py-7 sm:py-10 flex flex-col justify-center space-y-3.5 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#707070]">
                 <span className="text-[#3665f3] font-semibold">ecom Protected Commerce</span>
                 <span aria-hidden="true">·</span>
@@ -476,7 +476,7 @@ export function HomePage({
                 )}
               </div>
             </div>
-            <div className="lg:col-span-6 order-first lg:order-last aspect-[16/10] lg:aspect-auto lg:min-h-[320px] bg-white border-b lg:border-b-0 lg:border-l border-[#e5e5e5] overflow-hidden">
+            <div className="lg:col-span-6 order-first lg:order-last aspect-[16/10] lg:aspect-auto lg:min-h-[340px] bg-white border-b lg:border-b-0 lg:border-l border-[#e5e5e5] overflow-hidden">
               <img
                 src="/src/assets/images/cat_furniture_decor_1796841578882.jpg"
                 alt="Curated living space furniture and lighting on ecom marketplace"

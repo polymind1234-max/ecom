@@ -1,9 +1,11 @@
-import { Headset, Menu, Search, ShoppingCart, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { CATEGORIES, CUSTOMER_CARE_EMAIL } from '../utils/format';
+import { Headset, Menu, Search, ShoppingCart, Store, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getCassiniAutocompleteSuggestions } from '../utils/cassini';
+import { CATEGORIES, CUSTOMER_CARE_EMAIL, formatCurrency, getCategoryLabel } from '../utils/format';
 import { EcomLogo } from './EcomLogo';
+import { ListingVisual } from './ListingVisual';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
-import type { AppMode, CategoryId, UserPublic } from '../types';
+import type { AppMode, CategoryId, Listing, UserPublic } from '../types';
 
 export type AppRoute = 'home' | 'browse' | 'item' | 'sell' | 'messages' | 'my-emart';
 export type SellerTab = 'overview' | 'payouts' | 'listings' | 'orders' | 'create';
@@ -36,6 +38,10 @@ interface HeaderProps {
   unreadMessages: number;
   watchlistCount: number;
   activeOrdersCount?: number;
+  listings?: Listing[];
+  shopsById?: Record<string, UserPublic>;
+  onSelectListing?: (listingId: string) => void;
+  onViewSeller?: (sellerId: string) => void;
 }
 
 const STRIP_CATEGORIES: CategoryId[] = [
@@ -69,15 +75,55 @@ export function Header({
   unreadMessages,
   watchlistCount,
   activeOrdersCount = 0,
+  listings = [],
+  shopsById,
+  onSelectListing,
+  onViewSeller,
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
   const desktopSearchRef = useRef<HTMLInputElement | null>(null);
   const mobileSearchRef = useRef<HTMLInputElement | null>(null);
+  const desktopWrapRef = useRef<HTMLDivElement | null>(null);
+  const mobileWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const suggestions = useMemo(() => {
+    if (searchQuery.trim().length < 2 || listings.length === 0) {
+      return { listings: [], shops: [], categories: [] };
+    }
+    return getCassiniAutocompleteSuggestions(searchQuery, listings, shopsById);
+  }, [searchQuery, listings, shopsById]);
+
+  const showSuggestions =
+    appMode === 'buyer' &&
+    searchFocused &&
+    searchQuery.trim().length >= 2 &&
+    (suggestions.listings.length > 0 ||
+      suggestions.shops.length > 0 ||
+      suggestions.categories.length > 0);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (desktopWrapRef.current?.contains(t) || mobileWrapRef.current?.contains(t)) {
+        return;
+      }
+      setSearchFocused(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && mobileMenuOpen) {
-        setMobileMenuOpen(false);
+      if (e.key === 'Escape') {
+        if (searchFocused) {
+          setSearchFocused(false);
+        }
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+        }
         return;
       }
       if (e.key === '/' && appMode === 'buyer' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -101,11 +147,115 @@ export function Header({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appMode, mobileMenuOpen]);
+  }, [appMode, mobileMenuOpen, searchFocused]);
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSearchFocused(false);
     onSearchSubmit();
+  };
+
+  const renderSuggestionsDropdown = () => {
+    if (!showSuggestions) return null;
+    return (
+      <div
+        role="listbox"
+        aria-label="Best Match search suggestions"
+        className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-[#e5e5e5] rounded-xl shadow-lg overflow-hidden text-left"
+      >
+        <div className="px-3.5 py-2 bg-[#f7f7f7] border-b border-[#e5e5e5] flex items-center justify-between gap-2 text-[11px] text-[#707070]">
+          <span className="font-semibold text-[#191919]">eBay Cassini Best Match</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchFocused(false);
+              onSearchSubmit();
+            }}
+            className="font-semibold text-[#3665f3] hover:underline"
+          >
+            See all results for “{searchQuery.trim()}” →
+          </button>
+        </div>
+
+        {suggestions.categories.length > 0 && (
+          <div className="px-3.5 py-2 border-b border-[#e5e5e5] flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#707070] mr-1">Categories:</span>
+            {suggestions.categories.map((catId) => (
+              <button
+                key={catId}
+                type="button"
+                onClick={() => {
+                  setSearchFocused(false);
+                  onNavigate('browse', { category: catId, format: 'all' });
+                }}
+                className="px-2.5 py-1 text-[11px] font-medium bg-[#f7f7f7] hover:bg-blue-50 hover:text-[#3665f3] text-[#191919] rounded-full border border-[#e5e5e5] transition-colors"
+              >
+                {getCategoryLabel(catId)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {suggestions.listings.length > 0 && (
+          <div className="divide-y divide-[#f0f0f0]">
+            {suggestions.listings.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSearchFocused(false);
+                  if (onSelectListing) {
+                    onSelectListing(item.id);
+                  } else {
+                    onSearchSubmit();
+                  }
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-3 hover:bg-[#f7f7f7] transition-colors text-left"
+              >
+                <div className="w-10 h-10 rounded-md overflow-hidden border border-[#e5e5e5] bg-white shrink-0">
+                  <ListingVisual src={item.images[0] || ''} alt={item.title} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-semibold text-[#191919] truncate">
+                    {item.title}
+                  </div>
+                  <div className="text-[11px] text-[#707070] truncate">
+                    {item.condition} · {getCategoryLabel(item.category)}
+                    {item.isPromoted ? ' · Featured' : ''}
+                  </div>
+                </div>
+                <div className="text-xs font-mono font-bold text-[#191919] shrink-0">
+                  {formatCurrency(item.buyItNowPrice ?? item.currentBid)}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {suggestions.shops.length > 0 && (
+          <div className="px-3.5 py-2 bg-[#f7f7f7] border-t border-[#e5e5e5] flex flex-wrap items-center gap-2">
+            {suggestions.shops.map((shop) => (
+              <button
+                key={shop.id}
+                type="button"
+                onClick={() => {
+                  setSearchFocused(false);
+                  if (onViewSeller) {
+                    onViewSeller(shop.id);
+                  } else {
+                    onSearchSubmit();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-[#e5e5e5] hover:border-[#3665f3] rounded-full text-[11px] font-semibold text-[#191919]"
+              >
+                <Store className="w-3 h-3 text-[#3665f3]" />
+                <span>Shop: {shop.shopProfile?.shopName || shop.displayName}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -213,51 +363,58 @@ export function Header({
 
           {/* Center: Classic Pill Search Bar with Category Select OR Seller Workspace Tabs */}
           {appMode === 'buyer' ? (
-            <form
-              onSubmit={handleFormSubmit}
-              className="hidden md:flex flex-1 min-w-0 max-w-3xl items-center border-2 border-[#191919] rounded-full bg-white h-10 overflow-hidden focus-within:border-[#3665f3]"
-            >
-              <select
-                value={selectedCategory}
-                onChange={(e) => onCategoryChange(e.target.value as CategoryId)}
-                aria-label="Filter by category"
-                className="h-full pl-4 pr-2 bg-transparent border-r border-[#e5e5e5] text-xs font-medium text-[#707070] focus:outline-none cursor-pointer max-w-[155px] truncate shrink-0"
+            <div ref={desktopWrapRef} className="hidden md:block flex-1 min-w-0 max-w-3xl relative">
+              <form
+                onSubmit={handleFormSubmit}
+                className="flex w-full items-center border-2 border-[#191919] rounded-full bg-white h-10 overflow-hidden focus-within:border-[#3665f3]"
               >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.label}
-                  </option>
-                ))}
-              </select>
-              <div className="flex-1 min-w-0 flex items-center px-3">
-                <Search className="w-4 h-4 text-[#707070] shrink-0 mr-2" />
-                <input
-                  ref={desktopSearchRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="Search pre-owned products, brands, and categories..."
-                  aria-label="Search marketplace"
-                  className="w-full min-w-0 text-sm text-[#191919] placeholder:text-[#707070] focus:outline-none bg-transparent"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => onSearchChange('')}
-                    aria-label="Clear search"
-                    className="text-[#707070] hover:text-[#191919] p-1 shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <button
-                type="submit"
-                className="h-full px-6 bg-[#3665f3] hover:bg-[#2851d8] text-white text-sm font-semibold rounded-full transition-colors whitespace-nowrap shrink-0"
-              >
-                Search
-              </button>
-            </form>
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => onCategoryChange(e.target.value as CategoryId)}
+                  aria-label="Filter by category"
+                  className="h-full pl-4 pr-2 bg-transparent border-r border-[#e5e5e5] text-xs font-medium text-[#707070] focus:outline-none cursor-pointer max-w-[155px] truncate shrink-0"
+                >
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex-1 min-w-0 flex items-center px-3">
+                  <Search className="w-4 h-4 text-[#707070] shrink-0 mr-2" />
+                  <input
+                    ref={desktopSearchRef}
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setSearchFocused(true)}
+                    onChange={(e) => {
+                      onSearchChange(e.target.value);
+                      setSearchFocused(true);
+                    }}
+                    placeholder="Search pre-owned products, brands, and categories..."
+                    aria-label="Search marketplace"
+                    className="w-full min-w-0 text-sm text-[#191919] placeholder:text-[#707070] focus:outline-none bg-transparent"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => onSearchChange('')}
+                      aria-label="Clear search"
+                      className="text-[#707070] hover:text-[#191919] p-1 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  className="h-full px-6 bg-[#3665f3] hover:bg-[#2851d8] text-white text-sm font-semibold rounded-full transition-colors whitespace-nowrap shrink-0"
+                >
+                  Search
+                </button>
+              </form>
+              {renderSuggestionsDropdown()}
+            </div>
           ) : (
             <nav className="hidden xl:flex items-center gap-4 text-sm font-medium text-[#707070] min-w-0">
               <button
@@ -401,7 +558,7 @@ export function Header({
 
         {/* Mobile Compact Pill Search (only below md, keeps header compact) */}
         {appMode === 'buyer' && (
-          <div className="md:hidden border-t border-[#e5e5e5] px-3 py-2 bg-white">
+          <div ref={mobileWrapRef} className="md:hidden border-t border-[#e5e5e5] px-3 py-2 bg-white relative">
             <form
               onSubmit={handleFormSubmit}
               className="flex items-center border border-[#191919] rounded-full bg-white h-9 overflow-hidden focus-within:border-[#3665f3]"
@@ -411,7 +568,11 @@ export function Header({
                 ref={mobileSearchRef}
                 type="text"
                 value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onChange={(e) => {
+                  onSearchChange(e.target.value);
+                  setSearchFocused(true);
+                }}
                 placeholder="Search pre-owned products..."
                 aria-label="Search marketplace"
                 className="flex-1 min-w-0 text-sm text-[#191919] placeholder:text-[#707070] focus:outline-none bg-transparent"
@@ -433,6 +594,7 @@ export function Header({
                 Search
               </button>
             </form>
+            {renderSuggestionsDropdown()}
           </div>
         )}
 

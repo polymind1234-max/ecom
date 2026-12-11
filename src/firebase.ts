@@ -34,7 +34,12 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref as storageRef, uploadBytes } from 'firebase/storage';
+import {
+  getDownloadURL,
+  getStorage,
+  ref as storageRef,
+  uploadBytesResumable,
+} from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 import type {
   BankWithdrawal,
@@ -89,6 +94,8 @@ const app = initializeApp(resolvedFirebaseConfig);
 export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+storage.maxUploadRetryTime = 3500;
+storage.maxOperationRetryTime = 3500;
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -289,6 +296,248 @@ export async function readFirestoreTermsAcceptance(
   }
 }
 
+export async function hydrateUserProfileFromFirestore(
+  uid: string,
+  baseUser: UserPublic
+): Promise<UserPublic> {
+  const safeUid = normalizeId(uid);
+  if (!safeUid || !auth.currentUser) return baseUser;
+  try {
+    const [pubSnap, privSnap, sfSnap] = await Promise.all([
+      getDoc(doc(db, 'users_public', safeUid)).catch(() => null),
+      getDoc(doc(db, 'users_private', safeUid)).catch(() => null),
+      getDoc(doc(db, 'storefronts', safeUid)).catch(() => null),
+    ]);
+
+    let merged: UserPublic = { ...baseUser, firebaseUid: safeUid };
+
+    if (pubSnap && pubSnap.exists()) {
+      const p = pubSnap.data() as Record<string, unknown>;
+      const hasShopFields = typeof p.shopName === 'string' && p.shopName.trim().length > 0;
+      const existingShop = merged.shopProfile;
+      const nextShopProfile: ShopProfile | undefined =
+        hasShopFields || existingShop
+          ? {
+              shopName:
+                (typeof p.shopName === 'string' && p.shopName) ||
+                existingShop?.shopName ||
+                `${merged.displayName}'s Shop`,
+              shopSlug:
+                (typeof p.shopSlug === 'string' && p.shopSlug) || existingShop?.shopSlug || '',
+              shopTagline:
+                (typeof p.shopTagline === 'string' && p.shopTagline) ||
+                existingShop?.shopTagline ||
+                '',
+              shopBio:
+                (typeof p.shopBio === 'string' && p.shopBio) || existingShop?.shopBio || '',
+              primaryCategory:
+                ((p.primaryCategory === 'all' ? 'multi' : p.primaryCategory) as ShopProfile['primaryCategory']) ||
+                existingShop?.primaryCategory ||
+                'multi',
+              shopPhone:
+                (typeof p.shopPhone === 'string' && p.shopPhone) || existingShop?.shopPhone || '',
+              shopWhatsapp:
+                (typeof p.shopWhatsapp === 'string' && p.shopWhatsapp) ||
+                existingShop?.shopWhatsapp ||
+                '',
+              shopEmail:
+                (typeof p.shopEmail === 'string' && p.shopEmail) || existingShop?.shopEmail || '',
+              shopAddress:
+                (typeof p.shopAddress === 'string' && p.shopAddress) ||
+                existingShop?.shopAddress ||
+                '',
+              pickupStationId:
+                (typeof p.pickupStationId === 'string' && p.pickupStationId) ||
+                existingShop?.pickupStationId,
+              returnPolicy:
+                (typeof p.returnPolicy === 'string' && p.returnPolicy) ||
+                existingShop?.returnPolicy ||
+                '',
+              businessHours:
+                (typeof p.businessHours === 'string' && p.businessHours) ||
+                existingShop?.businessHours ||
+                '',
+              bannerUrl:
+                (typeof p.bannerUrl === 'string' && p.bannerUrl) || existingShop?.bannerUrl,
+              logoUrl:
+                (typeof p.logoUrl === 'string' && p.logoUrl) || existingShop?.logoUrl,
+              accentColor:
+                (typeof p.accentColor === 'string' && p.accentColor) ||
+                existingShop?.accentColor,
+              followerCount:
+                typeof p.followerCount === 'number'
+                  ? p.followerCount
+                  : existingShop?.followerCount,
+              updatedAt: Date.now(),
+            }
+          : undefined;
+
+      merged = {
+        ...merged,
+        displayName:
+          (typeof p.displayName === 'string' && p.displayName.trim()) || merged.displayName,
+        location: (typeof p.location === 'string' && p.location.trim()) || merged.location,
+        memberSince:
+          (typeof p.memberSince === 'string' && p.memberSince.trim()) || merged.memberSince,
+        feedbackScore:
+          typeof p.feedbackScore === 'number'
+            ? Math.max(merged.feedbackScore, p.feedbackScore)
+            : merged.feedbackScore,
+        positivePercent:
+          typeof p.positivePercent === 'number' ? p.positivePercent : merged.positivePercent,
+        itemsSold:
+          typeof p.itemsSold === 'number'
+            ? Math.max(merged.itemsSold, p.itemsSold)
+            : merged.itemsSold,
+        ...(nextShopProfile ? { shopProfile: nextShopProfile } : {}),
+      };
+    }
+
+    if (sfSnap && sfSnap.exists()) {
+      const sf = sfSnap.data() as Record<string, unknown>;
+      const prevSp: ShopProfile = merged.shopProfile || {
+        shopName: typeof sf.shopName === 'string' ? sf.shopName : `${merged.displayName}'s Shop`,
+        shopTagline: '',
+        shopBio: '',
+        primaryCategory: 'multi',
+        shopPhone: '',
+        shopWhatsapp: '',
+        shopEmail: '',
+        shopAddress: '',
+        returnPolicy: '',
+        businessHours: '',
+        updatedAt: Date.now(),
+      };
+      merged.shopProfile = {
+        ...prevSp,
+        shopName: (typeof sf.shopName === 'string' && sf.shopName) || prevSp.shopName,
+        shopSlug: (typeof sf.shopSlug === 'string' && sf.shopSlug) || prevSp.shopSlug,
+        shopTagline: (typeof sf.shopTagline === 'string' && sf.shopTagline) || prevSp.shopTagline,
+        shopBio: (typeof sf.shopBio === 'string' && sf.shopBio) || prevSp.shopBio,
+        primaryCategory:
+          ((sf.primaryCategory === 'all' ? 'multi' : sf.primaryCategory) as ShopProfile['primaryCategory']) ||
+          prevSp.primaryCategory,
+        shopPhone: (typeof sf.shopPhone === 'string' && sf.shopPhone) || prevSp.shopPhone,
+        shopWhatsapp:
+          (typeof sf.shopWhatsapp === 'string' && sf.shopWhatsapp) || prevSp.shopWhatsapp,
+        shopEmail: (typeof sf.shopEmail === 'string' && sf.shopEmail) || prevSp.shopEmail,
+        shopAddress: (typeof sf.shopAddress === 'string' && sf.shopAddress) || prevSp.shopAddress,
+        pickupStationId:
+          (typeof sf.pickupStationId === 'string' && sf.pickupStationId) ||
+          prevSp.pickupStationId,
+        returnPolicy:
+          (typeof sf.returnPolicy === 'string' && sf.returnPolicy) || prevSp.returnPolicy,
+        businessHours:
+          (typeof sf.businessHours === 'string' && sf.businessHours) || prevSp.businessHours,
+        bannerUrl: (typeof sf.bannerUrl === 'string' && sf.bannerUrl) || prevSp.bannerUrl,
+        bannerPreset:
+          (typeof sf.bannerPreset === 'string' && sf.bannerPreset) || prevSp.bannerPreset,
+        logoUrl: (typeof sf.logoUrl === 'string' && sf.logoUrl) || prevSp.logoUrl,
+        accentColor: (typeof sf.accentColor === 'string' && sf.accentColor) || prevSp.accentColor,
+        heroHeadline:
+          (typeof sf.heroHeadline === 'string' && sf.heroHeadline) || prevSp.heroHeadline,
+        heroSubtitle:
+          (typeof sf.heroSubtitle === 'string' && sf.heroSubtitle) || prevSp.heroSubtitle,
+        announcementBar:
+          (typeof sf.announcementBar === 'string' && sf.announcementBar) ||
+          prevSp.announcementBar,
+        layoutTheme: (sf.layoutTheme as StorefrontLayoutTheme) || prevSp.layoutTheme,
+        storeCategories: Array.isArray(sf.storeCategories)
+          ? (sf.storeCategories as StoreCategory[])
+          : prevSp.storeCategories,
+        featuredListingIds: Array.isArray(sf.featuredListingIds)
+          ? (sf.featuredListingIds as string[])
+          : prevSp.featuredListingIds,
+        featuredSectionTitle:
+          (typeof sf.featuredSectionTitle === 'string' && sf.featuredSectionTitle) ||
+          prevSp.featuredSectionTitle,
+        sectionOrder: Array.isArray(sf.sectionOrder)
+          ? (sf.sectionOrder as ShopProfile['sectionOrder'])
+          : prevSp.sectionOrder,
+        promotions: Array.isArray(sf.promotions)
+          ? (sf.promotions as StorePromotion[])
+          : prevSp.promotions,
+        campaigns: Array.isArray(sf.campaigns)
+          ? (sf.campaigns as StorefrontCampaign[])
+          : prevSp.campaigns,
+        followerCount:
+          typeof sf.followerCount === 'number' ? sf.followerCount : prevSp.followerCount,
+      };
+    }
+
+    if (privSnap && privSnap.exists()) {
+      const pr = privSnap.data() as Record<string, unknown>;
+      merged = {
+        ...merged,
+        phone: (typeof pr.phone === 'string' && pr.phone) || merged.phone,
+        whatsapp: (typeof pr.whatsapp === 'string' && pr.whatsapp) || merged.whatsapp,
+        notificationChannel:
+          (pr.notificationChannel as NotificationChannel) || merged.notificationChannel,
+        pushNotificationsEnabled:
+          typeof pr.pushNotificationsEnabled === 'boolean'
+            ? pr.pushNotificationsEnabled
+            : merged.pushNotificationsEnabled,
+        termsAcceptedVersion:
+          (typeof pr.termsAcceptedVersion === 'string' && pr.termsAcceptedVersion) ||
+          merged.termsAcceptedVersion,
+        termsAcceptedAt:
+          typeof pr.termsAcceptedAt === 'number' ? pr.termsAcceptedAt : merged.termsAcceptedAt,
+        availablePayoutBalance:
+          typeof pr.availablePayoutBalance === 'number'
+            ? Math.max(merged.availablePayoutBalance, pr.availablePayoutBalance)
+            : merged.availablePayoutBalance,
+        totalWithdrawnToBank:
+          typeof pr.totalWithdrawnToBank === 'number'
+            ? Math.max(merged.totalWithdrawnToBank, pr.totalWithdrawnToBank)
+            : merged.totalWithdrawnToBank,
+        bankAccountMasked:
+          (pr.bankAccountMasked as SellerBankAccountMasked | undefined) ||
+          merged.bankAccountMasked,
+      };
+    }
+
+    return merged;
+  } catch {
+    return baseUser;
+  }
+}
+
+export async function persistGoogleTermsInFirestore(
+  termsVersion: string,
+  user?: UserPublic
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return;
+  const uid = normalizeId(fbUser.uid);
+  if (!uid) return;
+  const nowTs = Date.now();
+  try {
+    if (user) {
+      await syncUserProfileToFirestore({
+        ...user,
+        firebaseUid: uid,
+        termsAcceptedVersion: termsVersion,
+        termsAcceptedAt: user.termsAcceptedAt || nowTs,
+      });
+    } else {
+      await setDoc(
+        doc(db, 'users_private', uid),
+        {
+          uid,
+          email: (fbUser.email || 'member@ecom.local').trim().slice(0, 160),
+          termsAcceptedVersion: termsVersion.trim().slice(0, 48),
+          termsAcceptedAt: nowTs,
+          lastLoginAt: nowTs,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  } catch {
+    // Best-effort direct Firestore write
+  }
+}
+
 export async function consumeGoogleRedirectResult(): Promise<{
   firebaseUser: FirebaseUser;
   idToken: string;
@@ -389,17 +638,23 @@ function toMillis(val: unknown, fallback = Date.now()): number {
   return fallback;
 }
 
+let storageBypassUntil = 0;
+
 export async function uploadMediaToFirebaseStorage(
   blob: Blob,
   folder: 'listings' | 'orders',
   filename?: string
 ): Promise<{ ok: true; url: string; kind: 'image' | 'video' } | { ok: false }> {
   const fbUser = auth.currentUser;
-  if (!fbUser) return { ok: false };
+  if (!fbUser || !resolvedFirebaseConfig.storageBucket) return { ok: false };
+  if (Date.now() < storageBypassUntil) return { ok: false };
+
+  const mime = (blob.type || 'image/jpeg').split(';')[0].trim().toLowerCase();
+  const isVideo = mime.startsWith('video/');
+  const timeoutMs = isVideo ? 8000 : 3500;
+
   try {
     const uid = normalizeId(fbUser.uid);
-    const mime = (blob.type || 'image/jpeg').split(';')[0].trim().toLowerCase();
-    const isVideo = mime.startsWith('video/');
     const ext =
       mime === 'image/png'
         ? 'png'
@@ -412,21 +667,56 @@ export async function uploadMediaToFirebaseStorage(
         : mime === 'video/quicktime'
         ? 'mov'
         : 'jpg';
-    const baseName = (filename || 'media')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .slice(0, 32) || 'media';
+    const baseName =
+      (filename || 'media').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'media';
     const objectPath = `${folder}/${uid}/${Date.now()}-${baseName}.${ext}`;
     const fileRef = storageRef(storage, objectPath);
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      window.setTimeout(() => reject(new Error('Storage upload timed out')), 25000)
-    );
-    await Promise.race([
-      uploadBytes(fileRef, blob, { contentType: mime || 'image/jpeg' }),
-      timeoutPromise,
+    const uploadTask = uploadBytesResumable(fileRef, blob, {
+      contentType: mime || 'image/jpeg',
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        storageBypassUntil = Date.now() + 10 * 60 * 1000;
+        try {
+          uploadTask.cancel();
+        } catch {
+          // Ignore cancel error
+        }
+        reject(new Error('Storage upload timed out'));
+      }, timeoutMs);
+
+      uploadTask.on(
+        'state_changed',
+        undefined,
+        (err) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          storageBypassUntil = Date.now() + 10 * 60 * 1000;
+          reject(err);
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve();
+        }
+      );
+    });
+
+    const url = await Promise.race([
+      getDownloadURL(fileRef),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error('Storage URL timed out')), 3000)
+      ),
     ]);
-    const url = await Promise.race([getDownloadURL(fileRef), timeoutPromise]);
     return { ok: true, url, kind: isVideo ? 'video' : 'image' };
   } catch {
+    storageBypassUntil = Date.now() + 10 * 60 * 1000;
     return { ok: false };
   }
 }
@@ -753,11 +1043,11 @@ export async function syncUserPrivateStateToFirestore(params: {
   }
 }
 
-export async function syncListingToFirestore(listing: Listing): Promise<void> {
+export async function syncListingToFirestore(listing: Listing): Promise<boolean> {
   const fbUser = auth.currentUser;
-  if (!fbUser) return;
+  if (!fbUser) return false;
   const safeId = normalizeId(listing.id);
-  if (!safeId) return;
+  if (!safeId) return false;
   const docPath = `listings/${safeId}`;
   const docRef = doc(db, 'listings', safeId);
   const myUid = normalizeId(fbUser.uid);
@@ -765,6 +1055,17 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
   try {
     const snap = await getDoc(docRef);
     const priceVal = Math.max(1, listing.buyItNowPrice ?? listing.currentBid ?? 1);
+    const rawSellerName = (listing.sellerName || fbUser.displayName || 'Seller').trim();
+    const safeSellerName =
+      rawSellerName.length >= 2 ? rawSellerName.slice(0, 80) : `${rawSellerName || 'Seller'} Shop`.slice(0, 80);
+    const cleanSpecifics: Record<string, string> = {};
+    if (listing.specifics && typeof listing.specifics === 'object') {
+      for (const [k, v] of Object.entries(listing.specifics).slice(0, 20)) {
+        const ck = String(k || '').trim().slice(0, 40);
+        const cv = String(v || '').trim().slice(0, 120);
+        if (ck && cv) cleanSpecifics[ck] = cv;
+      }
+    }
     const safeImages = Array.isArray(listing.images)
       ? listing.images
           .filter((img) => typeof img === 'string' && !img.startsWith('data:'))
@@ -837,11 +1138,11 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
           }
           await updateDoc(docRef, buyerUpdate);
         }
-        return;
+        return true;
       }
 
       const updatePayload: Record<string, unknown> = {
-        sellerName: listing.sellerName.trim().slice(0, 80),
+        sellerName: safeSellerName,
         returnsPolicy: (listing.returnsPolicy || 'Held safely until delivery').slice(0, 240),
         title: listing.title.trim().slice(0, 160),
         subtitle: (listing.subtitle || '').slice(0, 200),
@@ -860,7 +1161,7 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
         bidCount: Math.max(0, listing.bidCount || 0),
         watcherIds: safeWatchers,
         choices: safeChoices,
-        specifics: listing.specifics || {},
+        specifics: cleanSpecifics,
         bids: safeBids,
         stock: Math.max(0, listing.stock),
         soldCount: Math.max(0, listing.soldCount || 0),
@@ -904,12 +1205,13 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
         updatePayload.promotedAdRate = Math.max(0, Math.min(15, Math.round(listing.promotedAdRate)));
       }
       await updateDoc(docRef, updatePayload);
+      return true;
     } else {
       const createPayload: Record<string, unknown> = {
         id: safeId,
         sellerUid: myUid,
         sellerId: normalizeId(listing.sellerId),
-        sellerName: listing.sellerName.trim().slice(0, 80),
+        sellerName: safeSellerName,
         returnsPolicy: (listing.returnsPolicy || 'Held safely until delivery').slice(0, 240),
         title: listing.title.trim().slice(0, 160),
         subtitle: (listing.subtitle || '').slice(0, 200),
@@ -929,7 +1231,7 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
         bidCount: Math.max(0, listing.bidCount || 0),
         watcherIds: safeWatchers,
         choices: safeChoices,
-        specifics: listing.specifics || {},
+        specifics: cleanSpecifics,
         bids: safeBids,
         stock: Math.max(0, listing.stock),
         soldCount: Math.max(0, listing.soldCount || 0),
@@ -975,9 +1277,11 @@ export async function syncListingToFirestore(listing: Listing): Promise<void> {
         createPayload.promotedAdRate = Math.max(0, Math.min(15, Math.round(listing.promotedAdRate)));
       }
       await setDoc(docRef, createPayload);
+      return true;
     }
   } catch (error) {
     logFirestoreWarning(error, OperationType.WRITE, docPath);
+    return false;
   }
 }
 

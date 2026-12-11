@@ -92,7 +92,11 @@ async function resolveAuthenticatedUserId(req: Request): Promise<string | null> 
       if (verified) {
         const existingByUid = store.findUserByFirebaseUid(verified.uid);
         if (existingByUid) return existingByUid.id;
-        if (verified.emailVerified || verified.signInProvider === 'password') {
+        if (
+          verified.emailVerified ||
+          verified.signInProvider === 'password' ||
+          verified.signInProvider === 'google.com'
+        ) {
           const { user } = store.findOrCreateFirebaseUser({
             firebaseUid: verified.uid,
             email: verified.email,
@@ -111,7 +115,11 @@ async function resolveAuthenticatedUserId(req: Request): Promise<string | null> 
     if (verified) {
       const existingByUid = store.findUserByFirebaseUid(verified.uid);
       if (existingByUid) return existingByUid.id;
-      if (verified.emailVerified || verified.signInProvider === 'password') {
+      if (
+        verified.emailVerified ||
+        verified.signInProvider === 'password' ||
+        verified.signInProvider === 'google.com'
+      ) {
         const { user } = store.findOrCreateFirebaseUser({
           firebaseUid: verified.uid,
           email: verified.email,

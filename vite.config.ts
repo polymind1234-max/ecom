@@ -5,8 +5,16 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const BUILD_ID =
+    (process.env.VERCEL_GIT_COMMIT_SHA && process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 8)) ||
+    Date.now().toString(36);
+  const clientBuildId = command === 'build' ? BUILD_ID : 'dev';
+
   return {
+    define: {
+      __ECOM_BUILD_ID__: JSON.stringify(clientBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -69,8 +77,15 @@ export default defineConfig(() => {
           const distDir = path.resolve(import.meta.dirname, 'dist');
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({ buildId: BUILD_ID, builtAt: Date.now() }),
+              'utf8'
+            );
+            if (fs.existsSync(srcAssets)) {
+              fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+            }
           }
         },
       },

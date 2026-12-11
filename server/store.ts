@@ -51,8 +51,9 @@ import type {
   UserReminderMessage,
 } from '../src/types.ts';
 import {
-  scoreCassiniListing,
   findMatchingShops,
+  matchesCassiniQuery,
+  scoreCassiniListing,
 } from '../src/utils/cassini.ts';
 import {
   calculatePromotionalCartTotals,
@@ -367,7 +368,7 @@ class MarketplaceStore {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       const tmpPath = `${DB_PATH}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+      fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
       fs.renameSync(tmpPath, DB_PATH);
     } catch (err) {
       console.error('Failed to persist store:', err);
@@ -384,7 +385,7 @@ class MarketplaceStore {
       if (!fs.existsSync(DATA_DIR)) {
         await fs.promises.mkdir(DATA_DIR, { recursive: true });
       }
-      const snapshot = JSON.stringify(this.db, null, 2);
+      const snapshot = JSON.stringify(this.db);
       const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
       await fs.promises.writeFile(tmpPath, snapshot, 'utf8');
       await fs.promises.rename(tmpPath, DB_PATH);
@@ -1315,9 +1316,9 @@ class MarketplaceStore {
       createdAt: Date.now(),
     };
     const keys = Object.keys(this.db.mediaBlobs);
-    if (keys.length > 80) {
+    if (keys.length > 48) {
       keys.sort((a, b) => (this.db.mediaBlobs[a]?.createdAt || 0) - (this.db.mediaBlobs[b]?.createdAt || 0));
-      for (const oldKey of keys.slice(0, keys.length - 80)) {
+      for (const oldKey of keys.slice(0, keys.length - 48)) {
         delete this.db.mediaBlobs[oldKey];
       }
     }
@@ -1456,7 +1457,7 @@ class MarketplaceStore {
         : null;
 
     const categoryCounts: Record<string, number> = {};
-    const matched: Listing[] = [];
+    const nonQueryCandidates: Listing[] = [];
     const shopMap = this.buildPublicShopMap();
     const now = Date.now();
     const effectiveSort = options.sort || 'best_match';
@@ -1496,20 +1497,40 @@ class MarketplaceStore {
       if (min !== null && displayPrice < min) continue;
       if (max !== null && displayPrice > max) continue;
 
-      if (tokens.length > 0) {
-        const hay = this.searchIndex.get(item.id) ?? this.buildSearchBlob(item);
-        let allMatch = true;
-        for (const tok of tokens) {
-          const alt = tok.length >= 4 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
-          if (!hay.includes(tok) && !hay.includes(alt)) {
-            allMatch = false;
-            break;
+      nonQueryCandidates.push(item);
+    }
+
+    let matched: Listing[] = [];
+    let relaxedMatch = false;
+    if (tokens.length > 0) {
+      const cleanRawQuery = options.q || '';
+      const strictHits: Listing[] = [];
+      for (const item of nonQueryCandidates) {
+        const shop =
+          shopMap[item.sellerId] ||
+          (item.sellerFirebaseUid ? shopMap[item.sellerFirebaseUid] : undefined);
+        const matchRes = matchesCassiniQuery(item, shop, cleanRawQuery, false);
+        if (matchRes.matched) {
+          strictHits.push(item);
+        }
+      }
+      if (strictHits.length > 0) {
+        matched = strictHits;
+      } else {
+        // eBay Cassini partial-keyword / fuzzy fallback when strict match returns 0 results
+        for (const item of nonQueryCandidates) {
+          const shop =
+            shopMap[item.sellerId] ||
+            (item.sellerFirebaseUid ? shopMap[item.sellerFirebaseUid] : undefined);
+          const partialRes = matchesCassiniQuery(item, shop, cleanRawQuery, true);
+          if (partialRes.matched) {
+            matched.push(item);
           }
         }
-        if (!allMatch) continue;
+        relaxedMatch = matched.length > 0;
       }
-
-      matched.push(item);
+    } else {
+      matched = nonQueryCandidates;
     }
 
     const getEffectivePrice = (item: Listing) =>
@@ -1570,6 +1591,7 @@ class MarketplaceStore {
       hasMore: page < totalPages,
       categoryCounts,
       sort: effectiveSort,
+      relaxedMatch,
       serverTime: now,
     };
   }

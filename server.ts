@@ -107,12 +107,41 @@ const VALID_CONDITIONS: ItemCondition[] = [
 ];
 
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const SERVER_BOOT_BUILD_ID =
+  (process.env.VERCEL_GIT_COMMIT_SHA && process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 8)) ||
+  Date.now().toString(36);
+
+function resolveAppBuildId(): string {
+  try {
+    const versionFile = path.resolve(process.cwd(), 'dist', 'version.json');
+    if (fs.existsSync(versionFile)) {
+      const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as { buildId?: string };
+      if (parsed?.buildId) return String(parsed.buildId);
+    }
+    const distHtml = path.resolve(process.cwd(), 'dist', 'index.html');
+    if (fs.existsSync(distHtml)) {
+      const htmlBuf = fs.readFileSync(distHtml);
+      return crypto.createHash('sha1').update(htmlBuf).digest('hex').slice(0, 10);
+    }
+  } catch {
+    // Fallback to process boot build ID
+  }
+  return SERVER_BOOT_BUILD_ID;
+}
+
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(compression());
 app.use(securityHeadersMiddleware);
+
+app.get(['/api/version', '/version.json'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.json({ buildId: resolveAppBuildId(), serverTime: Date.now() });
+});
 
 const authLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -449,6 +478,7 @@ wss?.on('connection', (ws: ClientSocket, req) => {
       viewerCounts: computeViewerCounts(),
       serverTime: Date.now(),
       resetAt: store.getResetAt(),
+      buildId: resolveAppBuildId(),
     },
   });
   broadcastPresence();
@@ -3415,8 +3445,30 @@ app.post('/api/reminders/:reminderId/read', writeLimiter, requireAuth, (req: Aut
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest' ||
+            base === 'version.json'
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

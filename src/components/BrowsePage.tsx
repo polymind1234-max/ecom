@@ -1,6 +1,7 @@
-import { X } from 'lucide-react';
+import { Store, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CATEGORIES, getCategoryLabel } from '../utils/format';
+import { filterAndRankListingsCassini, findMatchingShops } from '../utils/cassini';
+import { CATEGORIES, formatCurrency, getCategoryLabel } from '../utils/format';
 import { MarketplaceAd, SlidingMarketplaceAd } from './MarketplaceAd';
 import { ProductCard } from './ProductCard';
 import type {
@@ -12,6 +13,7 @@ import type {
 } from '../types';
 
 export type SortOption =
+  | 'best_match'
   | 'newly_listed'
   | 'ending_soonest'
   | 'price_asc'
@@ -36,6 +38,7 @@ interface BrowsePageProps {
   onAddToCart?: (listingId: string) => void;
   onClearSearch: () => void;
   onOpenShop?: () => void;
+  onViewSeller?: (sellerId: string) => void;
   onOpenCare?: (tab?: 'contact' | 'track' | 'faq') => void;
 }
 
@@ -67,6 +70,7 @@ export function BrowsePage({
   onAddToCart,
   onClearSearch,
   onOpenShop,
+  onViewSeller,
   onOpenCare,
 }: BrowsePageProps) {
   const [selectedConditions, setSelectedConditions] = useState<Set<ItemCondition>>(new Set());
@@ -77,7 +81,7 @@ export function BrowsePage({
   const [acceptsOffersOnly, setAcceptsOffersOnly] = useState(false);
   const [hasVideoOnly, setHasVideoOnly] = useState(false);
   const [includeEnded, setIncludeEnded] = useState(false);
-  const [sortBy, setSortBy] = useState<SortOption>('newly_listed');
+  const [sortBy, setSortBy] = useState<SortOption>('best_match');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
@@ -85,6 +89,8 @@ export function BrowsePage({
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
+  const [relaxedMatch, setRelaxedMatch] = useState(false);
+  const [matchedShops, setMatchedShops] = useState<UserPublic[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [serverCounts, setServerCounts] = useState<Record<string, number>>(globalCategoryCounts);
@@ -121,16 +127,44 @@ export function BrowsePage({
         const res = await fetch(`/api/listings?${params.toString()}`, {
           signal: controller.signal,
         });
-        if (!res.ok) return;
-        const data = (await res.json()) as PaginatedListingsResponse;
-        if (currentFetchId !== fetchIdRef.current) return;
-        setPagedItems(data.listings || []);
-        setPage(data.page || 1);
-        setTotal(data.total || 0);
-        setHasMore(Boolean(data.hasMore));
-        if (data.categoryCounts) setServerCounts(data.categoryCounts);
+        if (res.ok) {
+          const data = (await res.json()) as PaginatedListingsResponse;
+          if (currentFetchId !== fetchIdRef.current) return;
+          setPagedItems(data.listings || []);
+          setPage(data.page || 1);
+          setTotal(data.total || 0);
+          setHasMore(Boolean(data.hasMore));
+          setRelaxedMatch(Boolean(data.relaxedMatch));
+          setMatchedShops(Array.isArray(data.matchedShops) ? data.matchedShops : []);
+          if (data.categoryCounts) setServerCounts(data.categoryCounts);
+        } else if (currentFetchId === fetchIdRef.current && listings.length > 0) {
+          // Local Cassini ranking fallback if offline or API unavailable
+          const filteredBase = listings.filter((l) => {
+            if (!includeEnded && l.status !== 'active') return false;
+            if (selectedCategory !== 'all' && l.category !== selectedCategory) return false;
+            if (formatFilter !== 'all' && l.format !== formatFilter && l.format !== 'both') return false;
+            return true;
+          });
+          const cassiniRes = filterAndRankListingsCassini(filteredBase, shopsById, searchQuery);
+          setPagedItems(cassiniRes.items.slice(0, PAGE_SIZE));
+          setTotal(cassiniRes.items.length);
+          setHasMore(cassiniRes.items.length > PAGE_SIZE);
+          setRelaxedMatch(cassiniRes.relaxedMatch);
+          setMatchedShops(
+            searchQuery.trim() && shopsById
+              ? findMatchingShops(Object.values(shopsById), searchQuery)
+              : []
+          );
+        }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
+        if (currentFetchId === fetchIdRef.current && listings.length > 0) {
+          const cassiniRes = filterAndRankListingsCassini(listings, shopsById, searchQuery);
+          setPagedItems(cassiniRes.items.slice(0, PAGE_SIZE));
+          setTotal(cassiniRes.items.length);
+          setHasMore(cassiniRes.items.length > PAGE_SIZE);
+          setRelaxedMatch(cassiniRes.relaxedMatch);
+        }
       } finally {
         if (currentFetchId === fetchIdRef.current) setLoading(false);
       }
@@ -475,11 +509,26 @@ export function BrowsePage({
   const hasActiveFilter = activeFilterChips.length > 0;
 
   return (
-    <div className="max-w-[1360px] mx-auto px-3 sm:px-6 py-5 sm:py-8">
-      <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 min-w-0">
-        <aside className="hidden lg:block w-60 shrink-0">{filterSidebar}</aside>
+    <div className="bg-white">
+      <SlidingMarketplaceAd
+        placement="browse"
+        listings={listings}
+        shopsById={shopsById}
+        onSelectListing={onSelectListing}
+        onNavigateBrowse={(opts) => {
+          if (opts?.category) onCategoryChange(opts.category);
+          if (opts?.format) onFormatChange(opts.format);
+        }}
+        onOpenShop={onOpenShop}
+        onViewSeller={onViewSeller}
+        onOpenCare={onOpenCare}
+      />
 
-        <div className="flex-1 min-w-0">
+      <div className="max-w-[1360px] mx-auto px-3 sm:px-6 py-5 sm:py-8">
+        <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 min-w-0">
+          <aside className="hidden lg:block w-60 shrink-0">{filterSidebar}</aside>
+
+          <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 mb-4 border-b border-[#e5e5e5]">
             <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
               <button
@@ -550,6 +599,7 @@ export function BrowsePage({
                 aria-label="Sort"
                 className="px-3 min-h-[40px] max-w-full bg-white border border-[#e5e5e5] rounded-lg text-sm text-[#191919] focus:outline-none focus:border-[#3665f3]"
               >
+                <option value="best_match">Best Match (eBay Cassini)</option>
                 <option value="newly_listed">Newest</option>
                 <option value="ending_soonest">Ending soon</option>
                 <option value="price_asc">Price: low to high</option>
@@ -645,19 +695,63 @@ export function BrowsePage({
             </div>
           )}
 
-          <SlidingMarketplaceAd
-            placement="browse"
-            listings={listings}
-            shopsById={shopsById}
-            onSelectListing={onSelectListing}
-            onNavigateBrowse={(opts) => {
-              if (opts?.category) onCategoryChange(opts.category);
-              if (opts?.format) onFormatChange(opts.format);
-            }}
-            onOpenShop={onOpenShop}
-            onOpenCare={onOpenCare}
-            className="mb-6"
-          />
+          {relaxedMatch && searchQuery.trim() && (
+            <div className="mb-4 px-4 py-2.5 bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg text-xs text-[#191919] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Showing closest eBay Cassini matches for{' '}
+                <strong className="font-semibold">“{searchQuery.trim()}”</strong> (including synonyms &amp; spelling variations).
+              </span>
+              <button
+                type="button"
+                onClick={onClearSearch}
+                className="font-semibold text-[#3665f3] hover:underline whitespace-nowrap"
+              >
+                Clear query
+              </button>
+            </div>
+          )}
+
+          {searchQuery.trim() && matchedShops.length > 0 && (
+            <section
+              aria-label="Matching ecom Shops"
+              className="mb-6 bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg p-3.5 sm:p-4"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <span className="text-xs font-bold text-[#191919] inline-flex items-center gap-1.5">
+                  <Store className="w-3.5 h-3.5 text-[#3665f3]" />
+                  <span>Matching ecom Shops ({matchedShops.length})</span>
+                </span>
+                <span className="text-[11px] text-[#707070]">Independent Sellers</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {matchedShops.slice(0, 3).map((shop) => (
+                  <button
+                    key={shop.id}
+                    type="button"
+                    onClick={() => onViewSeller?.(shop.id)}
+                    className="flex items-center justify-between gap-3 p-2.5 bg-white border border-[#e5e5e5] hover:border-[#3665f3] rounded-lg text-left transition-colors min-w-0"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-full bg-[#3665f3] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {shop.avatarInitials}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#191919] truncate">
+                          {shop.shopProfile?.shopName || shop.displayName}
+                        </div>
+                        <div className="text-[11px] text-[#707070] truncate">
+                          {shop.shopProfile?.shopAddress || shop.location} · {shop.positivePercent}% positive
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#3665f3] shrink-0">
+                      Visit Shop
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {loading && displayedItems.length === 0 ? (
             <div className="grid grid-cols-1 min-[480px]:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6">
@@ -753,44 +847,48 @@ export function BrowsePage({
             </>
           )}
 
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-2 gap-5">
-            <MarketplaceAd
-              adId="sneakers_drops"
-              variant="card"
-              actions={[
-                {
-                  label: 'Browse Style & Bags',
-                  tone: 'light',
-                  onClick: () => onCategoryChange('bags'),
-                },
-                {
-                  label: 'Filter With Video',
-                  tone: 'ghost',
-                  onClick: () => setHasVideoOnly(true),
-                },
-              ]}
-            />
-            <MarketplaceAd
-              adId="browse_tools_payouts"
-              variant="card"
-              actions={[
-                {
-                  label: 'Browse Tools & Hardware',
-                  tone: 'light',
-                  onClick: () => onCategoryChange('tools'),
-                },
-                ...(onOpenShop
-                  ? [
-                      {
-                        label: 'Sell Your Gear',
-                        tone: 'primary' as const,
-                        onClick: onOpenShop,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          </div>
+        </div>
+      </div>
+      </div>
+
+      <div className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-y border-[#e5e5e5] py-8 mt-4">
+        <div className="max-w-[1360px] mx-auto px-3 sm:px-6 grid grid-cols-1 md:grid-cols-2 gap-5">
+          <MarketplaceAd
+            adId="sneakers_drops"
+            variant="card"
+            actions={[
+              {
+                label: 'Browse Style & Bags',
+                tone: 'light',
+                onClick: () => onCategoryChange('bags'),
+              },
+              {
+                label: 'Filter With Video',
+                tone: 'ghost',
+                onClick: () => setHasVideoOnly(true),
+              },
+            ]}
+          />
+          <MarketplaceAd
+            adId="browse_tools_payouts"
+            variant="card"
+            actions={[
+              {
+                label: 'Browse Tools & Hardware',
+                tone: 'light',
+                onClick: () => onCategoryChange('tools'),
+              },
+              ...(onOpenShop
+                ? [
+                    {
+                      label: 'Sell Your Gear',
+                      tone: 'primary' as const,
+                      onClick: onOpenShop,
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </div>
       </div>
 

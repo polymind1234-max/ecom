@@ -1582,7 +1582,7 @@ export function ItemDetailPage({
         </aside>
       </div>
 
-      {/* Big Sliding Marketplace & Live Product Spotlight */}
+      {/* Big Sliding Marketplace & Live Product Spotlight (Full-Screen Edge-to-Edge) */}
       <SlidingMarketplaceAd
         placement="item"
         listings={allListings}
@@ -1591,65 +1591,68 @@ export function ItemDetailPage({
         onSelectListing={onSelectListing}
         onNavigateBrowse={onNavigateBrowse}
         onOpenShop={onSwitchToSeller}
+        onViewSeller={onViewSeller}
         onOpenCare={() => onOpenCare?.()}
         className="mt-8"
       />
 
-      {/* Bottom Marketplace Editorial Ads */}
-      <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-5">
-        <MarketplaceAd
-          adId="item_stations_network"
-          variant="card"
-          actions={[
-            ...(onOpenCare
-              ? [
-                  {
-                    label: 'Station & PIN Help',
-                    tone: 'light' as const,
-                    onClick: () => onOpenCare(),
-                  },
-                ]
-              : []),
-            ...(onNavigateBrowse
-              ? [
-                  {
-                    label: 'Browse All Deals',
-                    tone: 'ghost' as const,
-                    onClick: () => onNavigateBrowse({ category: 'all', format: 'all' }),
-                  },
-                ]
-              : []),
-          ]}
-        />
-        <MarketplaceAd
-          adId="item_watches_craft"
-          variant="card"
-          actions={[
-            ...(onNavigateBrowse
-              ? [
-                  {
-                    label: 'Shop Watches & Jewelry',
-                    tone: 'light' as const,
-                    onClick: () => onNavigateBrowse({ category: 'watches', format: 'all' }),
-                  },
-                  {
-                    label: 'Explore Cameras',
-                    tone: 'ghost' as const,
-                    onClick: () => onNavigateBrowse({ category: 'cameras', format: 'all' }),
-                  },
-                ]
-              : []),
-            ...(!onNavigateBrowse
-              ? [
-                  {
-                    label: 'Back to Catalog',
-                    tone: 'light' as const,
-                    onClick: onBack,
-                  },
-                ]
-              : []),
-          ]}
-        />
+      {/* Bottom Marketplace Editorial Ads (Full-Screen Edge-to-Edge Band) */}
+      <div className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-b border-[#e5e5e5] py-8">
+        <div className="max-w-[1360px] mx-auto px-3 sm:px-6 grid grid-cols-1 md:grid-cols-2 gap-5">
+          <MarketplaceAd
+            adId="item_stations_network"
+            variant="card"
+            actions={[
+              ...(onOpenCare
+                ? [
+                    {
+                      label: 'Station & PIN Help',
+                      tone: 'light' as const,
+                      onClick: () => onOpenCare(),
+                    },
+                  ]
+                : []),
+              ...(onNavigateBrowse
+                ? [
+                    {
+                      label: 'Browse All Deals',
+                      tone: 'ghost' as const,
+                      onClick: () => onNavigateBrowse({ category: 'all', format: 'all' }),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+          <MarketplaceAd
+            adId="item_watches_craft"
+            variant="card"
+            actions={[
+              ...(onNavigateBrowse
+                ? [
+                    {
+                      label: 'Shop Watches & Jewelry',
+                      tone: 'light' as const,
+                      onClick: () => onNavigateBrowse({ category: 'watches', format: 'all' }),
+                    },
+                    {
+                      label: 'Explore Cameras',
+                      tone: 'ghost' as const,
+                      onClick: () => onNavigateBrowse({ category: 'cameras', format: 'all' }),
+                    },
+                  ]
+                : []),
+              ...(!onNavigateBrowse
+                ? [
+                    {
+                      label: 'Back to Catalog',
+                      tone: 'light' as const,
+                      onClick: onBack,
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        </div>
       </div>
 
       {/* Bid History Modal */}

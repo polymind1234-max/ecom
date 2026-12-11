@@ -657,21 +657,25 @@ export function SellPage({
 
     setUploadingPhoto(true);
     setError(null);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
-    );
-    if (!blob) {
+    try {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
+      );
+      if (!blob) {
+        setError('Could not capture photo from camera.');
+        return;
+      }
+      const res = await onUploadMedia(blob, `camera-${Date.now()}.jpg`);
+      if (res.ok && res.url) {
+        setImages((prev) => [...prev, res.url!].slice(0, 6));
+        stopCamera();
+      } else {
+        setError(res.error || 'Could not upload camera photo.');
+      }
+    } catch {
+      setError('Could not upload camera photo. Please try again.');
+    } finally {
       setUploadingPhoto(false);
-      setError('Could not capture photo from camera.');
-      return;
-    }
-    const res = await onUploadMedia(blob, `camera-${Date.now()}.jpg`);
-    setUploadingPhoto(false);
-    if (res.ok && res.url) {
-      setImages((prev) => [...prev, res.url!].slice(0, 6));
-      stopCamera();
-    } else {
-      setError(res.error || 'Could not upload camera photo.');
     }
   };
 
@@ -722,14 +726,19 @@ export function SellPage({
         return;
       }
       setUploadingVideo(true);
-      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-      const res = await onUploadMedia(blob, `product-video.${ext}`);
-      setUploadingVideo(false);
-      if (res.ok && res.url) {
-        setVideoUrl(res.url);
-        stopCamera();
-      } else {
-        setError(res.error || 'Could not upload recorded video.');
+      try {
+        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+        const res = await onUploadMedia(blob, `product-video.${ext}`);
+        if (res.ok && res.url) {
+          setVideoUrl(res.url);
+          stopCamera();
+        } else {
+          setError(res.error || 'Could not upload recorded video.');
+        }
+      } catch {
+        setError('Could not upload recorded video. Please try again.');
+      } finally {
+        setUploadingVideo(false);
       }
     };
 
@@ -749,13 +758,22 @@ export function SellPage({
   };
 
   const compressImageIfNeeded = async (file: File): Promise<Blob> => {
-    // Normalize every uploaded image via canvas JPEG (max 1280px, 0.85 quality) so mobile & desktop formats render cleanly on all devices
+    // Normalize every uploaded image via canvas JPEG (max 1080px, <= 1.4MB) so uploads are fast and reliable on any device
     return new Promise<Blob>((resolve) => {
       const img = new Image();
       const objUrl = URL.createObjectURL(file);
-      img.onload = () => {
+      let settled = false;
+      const done = (out: Blob) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
         URL.revokeObjectURL(objUrl);
-        const maxSide = 1280;
+        resolve(out);
+      };
+      const fallbackTimer = window.setTimeout(() => done(file), 6000);
+
+      img.onload = () => {
+        const maxSide = 1080;
         let { width, height } = img;
         if (width > maxSide || height > maxSide) {
           const ratio = Math.min(maxSide / width, maxSide / height);
@@ -767,22 +785,33 @@ export function SellPage({
         canvas.height = Math.max(1, height);
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(file);
+          done(file);
           return;
         }
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         canvas.toBlob(
-          (blob) => resolve(blob || file),
+          (blob) => {
+            if (!blob) {
+              done(file);
+              return;
+            }
+            if (blob.size > 1_400_000) {
+              canvas.toBlob(
+                (smaller) => done(smaller || blob),
+                'image/jpeg',
+                0.68
+              );
+              return;
+            }
+            done(blob);
+          },
           'image/jpeg',
-          0.85
+          0.82
         );
       };
-      img.onerror = () => {
-        URL.revokeObjectURL(objUrl);
-        resolve(file);
-      };
+      img.onerror = () => done(file);
       img.src = objUrl;
     });
   };
@@ -796,19 +825,44 @@ export function SellPage({
       return;
     }
 
+    const remainingSlots = Math.max(0, 6 - images.length);
+    const batchFiles = files.slice(0, remainingSlots);
+    if (batchFiles.length === 0) return;
+
     setUploadingPhoto(true);
     setError(null);
-    for (const file of files.slice(0, 6 - images.length)) {
-      const optimized = await compressImageIfNeeded(file);
-      const res = await onUploadMedia(optimized, file.name);
-      if (res.ok && res.url) {
-        setImages((prev) => [...prev, res.url!].slice(0, 6));
-      } else {
-        setError(res.error || 'Could not upload photo.');
-        break;
+    try {
+      const concurrency = 3;
+      for (let i = 0; i < batchFiles.length; i += concurrency) {
+        const slice = batchFiles.slice(i, i + concurrency);
+        const results = await Promise.all(
+          slice.map(async (file) => {
+            const optimized = await compressImageIfNeeded(file);
+            return onUploadMedia(optimized, file.name);
+          })
+        );
+        const uploadedUrls: string[] = [];
+        let firstError: string | null = null;
+        for (const res of results) {
+          if (res.ok && res.url) {
+            uploadedUrls.push(res.url);
+          } else if (!firstError) {
+            firstError = res.error || 'Could not upload photo.';
+          }
+        }
+        if (uploadedUrls.length > 0) {
+          setImages((prev) => [...prev, ...uploadedUrls].slice(0, 6));
+        }
+        if (firstError) {
+          setError(firstError);
+          break;
+        }
       }
+    } catch {
+      setError('Could not upload photo. Please try again.');
+    } finally {
+      setUploadingPhoto(false);
     }
-    setUploadingPhoto(false);
   };
 
   const handleVideoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -826,12 +880,17 @@ export function SellPage({
 
     setUploadingVideo(true);
     setError(null);
-    const res = await onUploadMedia(file, file.name);
-    setUploadingVideo(false);
-    if (res.ok && res.url) {
-      setVideoUrl(res.url);
-    } else {
-      setError(res.error || 'Could not upload video.');
+    try {
+      const res = await onUploadMedia(file, file.name);
+      if (res.ok && res.url) {
+        setVideoUrl(res.url);
+      } else {
+        setError(res.error || 'Could not upload video.');
+      }
+    } catch {
+      setError('Could not upload video. Please try again.');
+    } finally {
+      setUploadingVideo(false);
     }
   };
 
@@ -1013,49 +1072,54 @@ export function SellPage({
     setEditBusy(true);
     setEditError(null);
 
-    const parsedEditChoices = editChoiceRows
-      .map((r) => ({
-        name: r.name.trim(),
-        options: r.optionsText
-          .split(',')
-          .map((o) => o.trim())
-          .filter(Boolean),
-      }))
-      .filter((c) => c.name && c.options.length > 0);
+    try {
+      const parsedEditChoices = editChoiceRows
+        .map((r) => ({
+          name: r.name.trim(),
+          options: r.optionsText
+            .split(',')
+            .map((o) => o.trim())
+            .filter(Boolean),
+        }))
+        .filter((c) => c.name && c.options.length > 0);
 
-    const cleanSpecs: Record<string, string> = {};
-    for (const row of editSpecs) {
-      if (row.key.trim() && row.value.trim()) {
-        cleanSpecs[row.key.trim()] = row.value.trim();
+      const cleanSpecs: Record<string, string> = {};
+      for (const row of editSpecs) {
+        if (row.key.trim() && row.value.trim()) {
+          cleanSpecs[row.key.trim()] = row.value.trim();
+        }
       }
-    }
 
-    const res = await onUpdateListingFull(editingListing.id, {
-      title: editTitle.trim(),
-      category: editCategory,
-      condition: editCondition,
-      description: editDescription.trim(),
-      deliveryMethods: editDeliveryMethods,
-      pickupCity: editPickupCity.trim(),
-      shippingCost: Number(editShippingCost) || 0,
-      returnsPolicy: editReturnsPolicy.trim() || 'Held safely until delivery',
-      buyItNowPrice: editBuyItNowPrice ? Number(editBuyItNowPrice) : undefined,
-      startingBid: editStartingBid ? Number(editStartingBid) : undefined,
-      stock: Math.max(0, Number(editStock) || 0),
-      acceptsOffers: editAcceptsOffers,
-      status: editStatus,
-      images: editImages,
-      videoUrl: editVideoUrl || null,
-      choices: parsedEditChoices,
-      specifics: cleanSpecs,
-    });
+      const res = await onUpdateListingFull(editingListing.id, {
+        title: editTitle.trim(),
+        category: editCategory,
+        condition: editCondition,
+        description: editDescription.trim(),
+        deliveryMethods: editDeliveryMethods,
+        pickupCity: editPickupCity.trim(),
+        shippingCost: Number(editShippingCost) || 0,
+        returnsPolicy: editReturnsPolicy.trim() || 'Held safely until delivery',
+        buyItNowPrice: editBuyItNowPrice ? Number(editBuyItNowPrice) : undefined,
+        startingBid: editStartingBid ? Number(editStartingBid) : undefined,
+        stock: Math.max(0, Number(editStock) || 0),
+        acceptsOffers: editAcceptsOffers,
+        status: editStatus,
+        images: editImages,
+        videoUrl: editVideoUrl || null,
+        choices: parsedEditChoices,
+        specifics: cleanSpecs,
+      });
 
-    setEditBusy(false);
-    if (res.ok) {
-      setSaveNotice((p) => ({ ...p, [editingListing.id]: 'Updated' }));
-      setEditingListing(null);
-    } else {
-      setEditError(res.error || 'Could not save listing changes.');
+      if (res.ok) {
+        setSaveNotice((p) => ({ ...p, [editingListing.id]: 'Updated' }));
+        setEditingListing(null);
+      } else {
+        setEditError(res.error || 'Could not save listing changes.');
+      }
+    } catch {
+      setEditError('Could not save listing changes. Please try again.');
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -1142,6 +1206,7 @@ export function SellPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -1150,62 +1215,88 @@ export function SellPage({
       setError('Please take or upload at least one photo of your product.');
       return;
     }
-
-    setBusy(true);
-    setError(null);
-
-    const specificsObj: Record<string, string> = {};
-    for (const row of specs) {
-      if (row.key.trim() && row.value.trim()) {
-        specificsObj[row.key.trim()] = row.value.trim();
-      }
+    if (title.trim().length < 4) {
+      setError('Please enter a title of at least 4 characters.');
+      return;
+    }
+    if (description.trim().length < 10) {
+      setError('Please write at least 10 characters in the description.');
+      return;
+    }
+    const basePrice = Number(price);
+    if (!Number.isFinite(basePrice) || basePrice <= 0) {
+      setError('Please enter a valid price greater than KSh 0.');
+      return;
+    }
+    const stockNum = Math.floor(Number(stock));
+    if (!Number.isFinite(stockNum) || stockNum < 1) {
+      setError('Stock quantity must be at least 1.');
+      return;
     }
 
     const binNum = optionalBuyItNow.trim() ? Number(optionalBuyItNow) : 0;
+    if (format === 'auction' && optionalBuyItNow.trim() && (!Number.isFinite(binNum) || binNum <= basePrice)) {
+      setError('Optional Buy Now price must be higher than the starting bid.');
+      return;
+    }
     const isAuctionWithBin =
-      format === 'auction' && Number.isFinite(binNum) && binNum > Number(price);
+      format === 'auction' && Number.isFinite(binNum) && binNum > basePrice;
     const effectiveFormat = isAuctionWithBin ? 'both' : format;
 
-    const res = await onPublishListing({
-      title,
-      subtitle: '',
-      category,
-      condition,
-      format: effectiveFormat,
-      acceptsOffers,
-      allowsLocalPickup: deliveryMethods.includes('pickup'),
-      deliveryMethods,
-      pickupCity: pickupCity || currentUser.location,
-      startingBid: Number(price),
-      buyItNowPrice:
-        effectiveFormat === 'auction'
-          ? undefined
-          : isAuctionWithBin
-          ? binNum
-          : Number(price),
-      stock: Number(stock),
-      durationHours: Number(durationHours),
-      shippingCost:
-        deliveryMethods.includes('door_delivery') ||
-        deliveryMethods.includes('courier') ||
-        deliveryMethods.includes('delivery')
-          ? Number(shippingCost)
-          : 0,
-      shippingService: deliveryMethods.map((m) => DELIVERY_METHOD_LABELS[m]).join(', '),
-      returnsPolicy: 'Held safely until delivery',
-      images,
-      videoUrl: videoUrl || undefined,
-      choices: parsedChoices.length > 0 ? parsedChoices : undefined,
-      description,
-      specifics: specificsObj,
-    });
+    setBusy(true);
+    setError(null);
+    try {
+      const specificsObj: Record<string, string> = {};
+      for (const row of specs) {
+        if (row.key.trim() && row.value.trim()) {
+          specificsObj[row.key.trim()] = row.value.trim();
+        }
+      }
 
-    setBusy(false);
-    if (res.ok && res.listing) {
-      onClearDuplicate?.();
-      onListingCreated(res.listing.id);
-    } else {
-      setError(res.error || 'Could not publish listing.');
+      const res = await onPublishListing({
+        title: title.trim(),
+        subtitle: '',
+        category,
+        condition,
+        format: effectiveFormat,
+        acceptsOffers,
+        allowsLocalPickup: deliveryMethods.includes('pickup'),
+        deliveryMethods,
+        pickupCity: pickupCity || currentUser.location,
+        startingBid: basePrice,
+        buyItNowPrice:
+          effectiveFormat === 'auction'
+            ? undefined
+            : isAuctionWithBin
+            ? binNum
+            : basePrice,
+        stock: stockNum,
+        durationHours: Number(durationHours) || 48,
+        shippingCost:
+          deliveryMethods.includes('door_delivery') ||
+          deliveryMethods.includes('courier') ||
+          deliveryMethods.includes('delivery')
+            ? Math.max(0, Number(shippingCost) || 0)
+            : 0,
+        shippingService: deliveryMethods.map((m) => DELIVERY_METHOD_LABELS[m]).join(', '),
+        returnsPolicy: 'Held safely until delivery',
+        images,
+        videoUrl: videoUrl || undefined,
+        choices: parsedChoices.length > 0 ? parsedChoices : undefined,
+        description: description.trim(),
+        specifics: specificsObj,
+      });
+
+      if (res.ok && res.listing) {
+        onClearDuplicate?.();
+        onListingCreated(res.listing.id);
+      } else {
+        setError(res.error || 'Could not publish listing.');
+      }
+    } catch {
+      setError('Could not publish listing. Please check your connection and try again.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -2242,6 +2333,7 @@ export function SellPage({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <form
             onSubmit={handleSubmit}
+            noValidate
             className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
           >
             {/* 1. Auction or Fixed Price */}
@@ -4358,8 +4450,8 @@ export function SellPage({
         </div>
       )}
 
-      {/* Seller Playbook, Sliding Ads & Bank Settlement Showcase */}
-      <section className="pt-6 border-t border-[#e5e5e5] space-y-5">
+      {/* Seller Playbook, Full-Screen Sliding Ads & Bank Settlement Showcase */}
+      <section className="pt-6 border-t border-[#e5e5e5]">
         <SlidingMarketplaceAd
           placement="sell"
           listings={listings}
@@ -4367,50 +4459,55 @@ export function SellPage({
           onSelectListing={onSelectListing}
           onNavigateBrowse={onBrowseDeals}
           onOpenShop={() => onTabChange('create')}
+          onViewSeller={onViewPublicShop}
           onOpenCare={onOpenCare}
         />
 
-        <div className="flex flex-wrap items-baseline justify-between gap-2 pt-2">
-          <h2 className="font-display text-base font-bold text-[#191919]">
-            Grow Your ecom Shop
-          </h2>
-          <span className="text-xs text-[#707070]">
-            Bank transfers · Video listings · Nationwide drop-off
-          </span>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <MarketplaceAd
-            adId="sell_bank_withdrawals"
-            variant="card"
-            actions={[
-              {
-                label: 'Bank & Payouts',
-                tone: 'primary',
-                onClick: () => onTabChange('payouts'),
-              },
-              {
-                label: 'Manage Shop Info',
-                tone: 'ghost',
-                onClick: () => onTabChange('overview'),
-              },
-            ]}
-          />
-          <MarketplaceAd
-            adId="sell_video_listings"
-            variant="card"
-            actions={[
-              {
-                label: 'List Item With Video',
-                tone: 'light',
-                onClick: () => onTabChange('create'),
-              },
-              {
-                label: 'Check Active Stock',
-                tone: 'ghost',
-                onClick: () => onTabChange('listings'),
-              },
-            ]}
-          />
+        <div className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-b border-[#e5e5e5] py-8">
+          <div className="max-w-[1280px] mx-auto px-3 sm:px-6 space-y-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-[#191919]">
+                Grow Your ecom Shop
+              </h2>
+              <span className="text-xs text-[#707070]">
+                Bank transfers · Video listings · Nationwide drop-off
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <MarketplaceAd
+                adId="sell_bank_withdrawals"
+                variant="card"
+                actions={[
+                  {
+                    label: 'Bank & Payouts',
+                    tone: 'primary',
+                    onClick: () => onTabChange('payouts'),
+                  },
+                  {
+                    label: 'Manage Shop Info',
+                    tone: 'ghost',
+                    onClick: () => onTabChange('overview'),
+                  },
+                ]}
+              />
+              <MarketplaceAd
+                adId="sell_video_listings"
+                variant="card"
+                actions={[
+                  {
+                    label: 'List Item With Video',
+                    tone: 'light',
+                    onClick: () => onTabChange('create'),
+                  },
+                  {
+                    label: 'Check Active Stock',
+                    tone: 'ghost',
+                    onClick: () => onTabChange('listings'),
+                  },
+                ]}
+              />
+            </div>
+          </div>
         </div>
       </section>
 
@@ -4561,14 +4658,29 @@ export function SellPage({
                           e.target.value = '';
                           if (!files.length) return;
                           setEditUploadingMedia(true);
-                          for (const f of files.slice(0, 6 - editImages.length)) {
-                            const optimized = await compressImageIfNeeded(f);
-                            const res = await onUploadMedia(optimized, f.name);
-                            if (res.ok && res.url) {
-                              setEditImages((prev) => [...prev, res.url!].slice(0, 6));
+                          setEditError(null);
+                          try {
+                            const slice = files.slice(0, Math.max(0, 6 - editImages.length));
+                            const results = await Promise.all(
+                              slice.map(async (f) => {
+                                const optimized = await compressImageIfNeeded(f);
+                                return onUploadMedia(optimized, f.name);
+                              })
+                            );
+                            const urls = results
+                              .filter((r): r is { ok: true; url: string } => Boolean(r.ok && r.url))
+                              .map((r) => r.url);
+                            if (urls.length > 0) {
+                              setEditImages((prev) => [...prev, ...urls].slice(0, 6));
+                            } else {
+                              const firstErr = results.find((r) => !r.ok)?.error;
+                              if (firstErr) setEditError(firstErr);
                             }
+                          } catch {
+                            setEditError('Could not upload photo. Please try again.');
+                          } finally {
+                            setEditUploadingMedia(false);
                           }
-                          setEditUploadingMedia(false);
                         }}
                       />
                     </label>
@@ -4583,9 +4695,19 @@ export function SellPage({
                           e.target.value = '';
                           if (!f) return;
                           setEditUploadingMedia(true);
-                          const res = await onUploadMedia(f, f.name);
-                          setEditUploadingMedia(false);
-                          if (res.ok && res.url) setEditVideoUrl(res.url);
+                          setEditError(null);
+                          try {
+                            const res = await onUploadMedia(f, f.name);
+                            if (res.ok && res.url) {
+                              setEditVideoUrl(res.url);
+                            } else if (res.error) {
+                              setEditError(res.error);
+                            }
+                          } catch {
+                            setEditError('Could not upload video. Please try again.');
+                          } finally {
+                            setEditUploadingMedia(false);
+                          }
                         }}
                       />
                     </label>

@@ -266,33 +266,35 @@ export function MyEmartPage({
           className="mt-6 text-left"
         />
 
-        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-left">
-          <MarketplaceAd
-            adId="my_resell_books"
-            variant="card"
-            actions={[
-              {
-                label: 'Open My ecom Shop',
-                tone: 'primary',
-                onClick: onGoSell,
-              },
-            ]}
-          />
-          <MarketplaceAd
-            adId="my_station_outdoors"
-            variant="card"
-            actions={[
-              ...(onBrowseDeals
-                ? [
-                    {
-                      label: 'Browse Outdoor & Sports',
-                      tone: 'light' as const,
-                      onClick: () => onBrowseDeals({ category: 'sports', format: 'all' }),
-                    },
-                  ]
-                : []),
-            ]}
-          />
+        <div className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-b border-[#e5e5e5] py-8 text-left">
+          <div className="max-w-[1280px] mx-auto px-3 sm:px-6 grid grid-cols-1 md:grid-cols-2 gap-5">
+            <MarketplaceAd
+              adId="my_resell_books"
+              variant="card"
+              actions={[
+                {
+                  label: 'Open My ecom Shop',
+                  tone: 'primary',
+                  onClick: onGoSell,
+                },
+              ]}
+            />
+            <MarketplaceAd
+              adId="my_station_outdoors"
+              variant="card"
+              actions={[
+                ...(onBrowseDeals
+                  ? [
+                      {
+                        label: 'Browse Outdoor & Sports',
+                        tone: 'light' as const,
+                        onClick: () => onBrowseDeals({ category: 'sports', format: 'all' }),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          </div>
         </div>
       </div>
     );
@@ -2063,7 +2065,7 @@ export function MyEmartPage({
       )}
 
       {/* Marketplace Resale & Station Highlights */}
-      <section className="mt-10 pt-6 border-t border-[#e5e5e5] space-y-5">
+      <section className="mt-10 pt-6 border-t border-[#e5e5e5]">
         <SlidingMarketplaceAd
           placement="my-emart"
           listings={listings}
@@ -2075,55 +2077,59 @@ export function MyEmartPage({
           onOpenOrders={() => onTabChange('orders')}
         />
 
-        <div className="flex flex-wrap items-baseline justify-between gap-2 pt-2">
-          <h2 className="font-display text-base font-bold text-[#191919]">
-            Buy &amp; Resell Across ecom
-          </h2>
-          <span className="text-xs text-[#707070]">
-            67 Pick-up Stations · 4-Digit PIN Safety
-          </span>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <MarketplaceAd
-            adId="my_resell_books"
-            variant="card"
-            actions={[
-              {
-                label: 'Open My ecom Shop',
-                tone: 'primary',
-                onClick: onGoSell,
-              },
-              ...(onBrowseDeals
-                ? [
-                    {
-                      label: 'Browse Books',
-                      tone: 'ghost' as const,
-                      onClick: () => onBrowseDeals({ category: 'books', format: 'all' }),
-                    },
-                  ]
-                : []),
-            ]}
-          />
-          <MarketplaceAd
-            adId="my_station_outdoors"
-            variant="card"
-            actions={[
-              {
-                label: 'Check My Orders',
-                tone: 'light',
-                onClick: () => onTabChange('orders'),
-              },
-              ...(onBrowseDeals
-                ? [
-                    {
-                      label: 'Shop Sports & Outdoors',
-                      tone: 'ghost' as const,
-                      onClick: () => onBrowseDeals({ category: 'sports', format: 'all' }),
-                    },
-                  ]
-                : []),
-            ]}
-          />
+        <div className="w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-b border-[#e5e5e5] py-8">
+          <div className="max-w-[1280px] mx-auto px-3 sm:px-6 space-y-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-[#191919]">
+                Buy &amp; Resell Across ecom
+              </h2>
+              <span className="text-xs text-[#707070]">
+                67 Pick-up Stations · 4-Digit PIN Safety
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <MarketplaceAd
+                adId="my_resell_books"
+                variant="card"
+                actions={[
+                  {
+                    label: 'Open My ecom Shop',
+                    tone: 'primary',
+                    onClick: onGoSell,
+                  },
+                  ...(onBrowseDeals
+                    ? [
+                        {
+                          label: 'Browse Books',
+                          tone: 'ghost' as const,
+                          onClick: () => onBrowseDeals({ category: 'books', format: 'all' }),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+              <MarketplaceAd
+                adId="my_station_outdoors"
+                variant="card"
+                actions={[
+                  {
+                    label: 'Check My Orders',
+                    tone: 'light',
+                    onClick: () => onTabChange('orders'),
+                  },
+                  ...(onBrowseDeals
+                    ? [
+                        {
+                          label: 'Shop Sports & Outdoors',
+                          tone: 'ghost' as const,
+                          onClick: () => onBrowseDeals({ category: 'sports', format: 'all' }),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </div>
+          </div>
         </div>
       </section>
 

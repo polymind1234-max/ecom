@@ -3,7 +3,7 @@ import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkFirst } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 
 interface PrecacheEntryLike {
   url: string;
@@ -15,6 +15,7 @@ interface SwWindowClient {
   focused?: boolean;
   focus?: () => Promise<SwWindowClient>;
   navigate?: (url: string) => Promise<SwWindowClient | null>;
+  postMessage?: (message: unknown) => void;
 }
 
 interface SwRegistrationLike {
@@ -77,6 +78,17 @@ sw.addEventListener('activate', (evt) => {
         );
       }
       await sw.skipWaiting();
+      const windowClients = await sw.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      for (const client of windowClients) {
+        try {
+          client.postMessage?.({ type: 'ECOM_SW_ACTIVATED', ts: Date.now() });
+        } catch {
+          // Ignore individual client postMessage errors
+        }
+      }
     })()
   );
 });
@@ -87,6 +99,12 @@ sw.addEventListener('message', (evt) => {
     void sw.skipWaiting();
   }
 });
+
+// Version checks always bypass Service Worker caches so older versions detect updates immediately
+registerRoute(
+  ({ url }) => url.pathname === '/api/version' || url.pathname === '/version.json',
+  new NetworkOnly()
+);
 
 // SPA navigations always check network first so both installed and browser sessions get fresh HTML
 registerRoute(

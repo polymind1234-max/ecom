@@ -1,5 +1,5 @@
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CategoryId, Listing, UserPublic } from '../types';
 import { PICKUP_STATIONS, formatCurrency, getCategoryLabel } from '../utils/format';
 import { ListingVisual } from './ListingVisual';
@@ -210,6 +210,7 @@ const AD_CATALOG: Record<MarketplaceAdId, MarketplaceAdSpec> = {
 interface MarketplaceAdProps {
   adId: MarketplaceAdId;
   variant?: 'banner' | 'card' | 'sidebar';
+  fullBleed?: boolean;
   actions: MarketplaceAdAction[];
   className?: string;
 }
@@ -221,6 +222,7 @@ interface MarketplaceAdProps {
 export function MarketplaceAd({
   adId,
   variant = 'card',
+  fullBleed = false,
   actions,
   className = '',
 }: MarketplaceAdProps) {
@@ -278,11 +280,16 @@ export function MarketplaceAd({
   }
 
   if (variant === 'banner') {
+    const outerClass = fullBleed
+      ? `w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-y border-[#e5e5e5] overflow-hidden text-[#191919] grid grid-cols-1 md:grid-cols-12 items-stretch ${className}`
+      : `bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg overflow-hidden text-[#191919] grid grid-cols-1 md:grid-cols-12 items-stretch ${className}`;
+    const copyPadding = fullBleed
+      ? 'md:col-span-6 px-5 sm:px-8 lg:pl-[max(2.5rem,calc((100vw-1280px)/2+1.5rem))] lg:pr-10 py-6 sm:py-8'
+      : 'md:col-span-7 p-5 sm:p-7';
+
     return (
-      <article
-        className={`bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg overflow-hidden text-[#191919] grid grid-cols-1 md:grid-cols-12 items-stretch ${className}`}
-      >
-        <div className="md:col-span-7 p-5 sm:p-7 flex flex-col justify-center space-y-2.5 min-w-0">
+      <article className={outerClass}>
+        <div className={`${copyPadding} flex flex-col justify-center space-y-2.5 min-w-0`}>
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#707070]">
             <span className="text-[#3665f3] font-semibold">{spec.kickerLeft}</span>
             <span aria-hidden="true">·</span>
@@ -312,7 +319,11 @@ export function MarketplaceAd({
             ))}
           </div>
         </div>
-        <div className="md:col-span-5 order-first md:order-last aspect-[16/10] md:aspect-auto md:min-h-[220px] bg-white border-b md:border-b-0 md:border-l border-[#e5e5e5] overflow-hidden">
+        <div
+          className={`${
+            fullBleed ? 'md:col-span-6' : 'md:col-span-5'
+          } order-first md:order-last aspect-[16/10] md:aspect-auto md:min-h-[240px] bg-white border-b md:border-b-0 md:border-l border-[#e5e5e5] overflow-hidden`}
+        >
           <img
             src={spec.image}
             alt={spec.imageAlt}
@@ -380,7 +391,7 @@ export type SlidingAdPlacement = 'home' | 'browse' | 'item' | 'sell' | 'messages
 
 interface SlidingAdSlide {
   id: string;
-  kind: 'feature' | 'listing';
+  kind: 'feature' | 'listing' | 'shop';
   kickerLeft: string;
   kickerRight: string;
   headline: string;
@@ -399,38 +410,109 @@ interface SlidingMarketplaceAdProps {
   listings?: Listing[];
   shopsById?: Record<string, UserPublic>;
   excludeListingId?: string;
+  fullWidth?: boolean;
   onSelectListing?: (listingId: string) => void;
   onNavigateBrowse?: (opts?: {
     category?: CategoryId;
     format?: 'all' | 'auction' | 'buy_it_now';
   }) => void;
   onOpenShop?: () => void;
+  onViewSeller?: (sellerId: string) => void;
   onOpenCare?: (tab?: 'contact' | 'track' | 'faq') => void;
   onOpenOrders?: () => void;
   autoPlayMs?: number;
   className?: string;
 }
 
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 /**
- * Big Variation 5 Sliding Campaign & Live Product Carousel.
- * Continuously alternates between ecom platform features and active marketplace listings.
- * Copy sits cleanly on the left panel while photography stays 100% unobstructed on the right.
+ * Produces a non-repeating permuted cycle of slide IDs for a given placement and cycle epoch,
+ * avoiding adjacent category/headline duplicates and preventing back-to-back repeats across cycles.
+ */
+function buildNonRepeatingCycle(
+  slides: SlidingAdSlide[],
+  seedStr: string,
+  avoidFirstId?: string
+): string[] {
+  if (slides.length <= 1) return slides.map((s) => s.id);
+  const rand = mulberry32(hashSeed(seedStr));
+  const pool = [...slides];
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+
+  // Spread out consecutive slides of the exact same kind when mixed pool allows
+  const arranged: SlidingAdSlide[] = [];
+  const remaining = [...pool];
+  while (remaining.length > 0) {
+    const prev = arranged[arranged.length - 1];
+    let pickIdx = remaining.findIndex((candidate) => {
+      if (arranged.length === 0 && avoidFirstId && candidate.id === avoidFirstId) {
+        return false;
+      }
+      if (!prev) return true;
+      return candidate.kind !== prev.kind && candidate.kickerLeft !== prev.kickerLeft;
+    });
+    if (pickIdx === -1) {
+      pickIdx = remaining.findIndex(
+        (candidate) =>
+          !(arranged.length === 0 && avoidFirstId && candidate.id === avoidFirstId)
+      );
+    }
+    if (pickIdx === -1) pickIdx = 0;
+    arranged.push(remaining.splice(pickIdx, 1)[0]);
+  }
+  return arranged.map((s) => s.id);
+}
+
+const SLIDE_DURATION_MS = 520;
+
+/**
+ * Full-Screen End-to-End Variation 5 Infinite Sliding Carousel.
+ * Continuously advances forward through an un-capped, non-repeating deck of ALL live products,
+ * custom shops, and ecom marketplace features. Text stays cleanly on the left while photography is 100% unobstructed on the right.
  */
 export function SlidingMarketplaceAd({
   placement,
   listings = [],
   shopsById,
   excludeListingId,
+  fullWidth = true,
   onSelectListing,
   onNavigateBrowse,
   onOpenShop,
+  onViewSeller,
   onOpenCare,
   onOpenOrders,
   autoPlayMs = 5200,
   className = '',
 }: SlidingMarketplaceAdProps) {
-  const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [totalShownCount, setTotalShownCount] = useState(1);
+  const sessionSaltRef = useRef<string>(
+    `${placement}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36)}`
+  );
 
   const slides: SlidingAdSlide[] = useMemo(() => {
     const browseAction = (
@@ -479,9 +561,9 @@ export function SlidingMarketplaceAd({
       },
     });
 
-    // Core ecom Feature Slides (realistic marketplace capabilities)
-    const featurePool: Record<string, SlidingAdSlide> = {
-      escrow_pin: {
+    // Comprehensive unique feature campaigns covering every ecom capability
+    const featurePool: SlidingAdSlide[] = [
+      {
         id: 'feat-escrow-pin',
         kind: 'feature',
         kickerLeft: 'ecom Protected Escrow',
@@ -493,7 +575,7 @@ export function SlidingMarketplaceAd({
         primaryAction: browseAction('Shop Escrow Deals', { category: 'all', format: 'all' }, 'primary'),
         secondaryAction: onOpenCare ? careAction('Read PIN Rules', 'faq') : shopAction(),
       },
-      pickup_stations: {
+      {
         id: 'feat-pickup-stations',
         kind: 'feature',
         kickerLeft: '47-County Delivery Network',
@@ -505,31 +587,31 @@ export function SlidingMarketplaceAd({
         primaryAction: browseAction('Browse Station Eligible', { category: 'all', format: 'all' }, 'primary'),
         secondaryAction: onOpenCare ? careAction('Track an Order', 'track') : shopAction(),
       },
-      seller_bank_payouts: {
+      {
         id: 'feat-seller-payouts',
         kind: 'feature',
         kickerLeft: 'My ecom Shop',
         kickerRight: 'Direct Real Bank Withdrawals',
         headline: 'Turn unused gear into bank transfers — zero listing fees to start.',
-        body: 'Customize your public shop card with direct WhatsApp, phone, and email contacts, attach your real bank account, and withdraw cleared net earnings anytime.',
+        body: 'Customize your storefront branding, organize custom shop categories, and withdraw cleared net earnings directly to your linked bank account.',
         image: '/src/assets/images/cat_furniture_decor_1796841578882.jpg',
         imageAlt: 'Independent seller storefront studio for My ecom Shop',
         primaryAction: shopAction('Open My ecom Shop', 'primary'),
         secondaryAction: browseAction('See Live Shops', { category: 'all', format: 'all' }, 'light'),
       },
-      mpesa_pod: {
+      {
         id: 'feat-mpesa-pod',
         kind: 'feature',
         kickerLeft: 'Flexible Checkout',
         kickerRight: 'M-Pesa Express & Pay on Delivery',
         headline: 'Instant STK Push checkout or pay only when your item reaches the station.',
-        body: 'Check out single items or full shopping carts in seconds with live M-Pesa Express receipts, tiered 5.2%–10% protection, and real-time order tracking.',
+        body: 'Check out single items or full multi-shop carts in seconds with live M-Pesa Express receipts, tiered 5.2%–10% protection, and real-time order tracking.',
         image: '/src/assets/images/cat_phones_tablets_1796841578286.jpg',
         imageAlt: 'Smartphones and mobile checkout options on ecom marketplace',
         primaryAction: browseAction('Explore Phones & Tech', { category: 'phones', format: 'all' }, 'primary'),
         secondaryAction: onOpenCare ? careAction('Payment FAQ', 'faq') : undefined,
       },
-      video_auctions: {
+      {
         id: 'feat-video-auctions',
         kind: 'feature',
         kickerLeft: 'Live Proxy Auctions',
@@ -541,41 +623,123 @@ export function SlidingMarketplaceAd({
         primaryAction: browseAction('Bid Live Auctions', { category: 'all', format: 'auction' }, 'primary'),
         secondaryAction: browseAction('Browse Cameras', { category: 'cameras', format: 'all' }, 'light'),
       },
-    };
+      {
+        id: 'feat-cassini-search',
+        kind: 'feature',
+        kickerLeft: 'eBay Cassini Discovery',
+        kickerRight: 'Best Match Ranking',
+        headline: 'Find exact models faster with synonym expansion & typo recovery.',
+        body: 'Our Cassini search algorithm scores exact specs, item codes, seller trust, free delivery, and live markdowns so the right gear surfaces first.',
+        image: '/src/assets/images/cat_computing_gaming_1796022833839.jpg',
+        imageAlt: 'Laptops and gaming gear ranked cleanly by eBay Cassini search on ecom',
+        primaryAction: browseAction('Search Best Match', { category: 'computing', format: 'all' }, 'primary'),
+        secondaryAction: browseAction('Electronics Deals', { category: 'electronics', format: 'all' }, 'light'),
+      },
+      {
+        id: 'feat-custom-storefronts',
+        kind: 'feature',
+        kickerLeft: 'Storefront Branding',
+        kickerRight: 'Custom Shop Pages',
+        headline: 'Build your own branded ecom storefront with custom banners & sales.',
+        body: 'Launch markdown promotions, seasonal sales, custom store categories, follower updates, and verified buyer contacts under every product.',
+        image: '/src/assets/images/item_synthesizer_audio_1796017925719.jpg',
+        imageAlt: 'Audio studio hardware showcased inside a customized ecom seller storefront',
+        primaryAction: shopAction('Customize Your Storefront', 'primary'),
+        secondaryAction: browseAction('Explore Audio & Gear', { category: 'instruments', format: 'all' }, 'light'),
+      },
+      {
+        id: 'feat-home-appliances',
+        kind: 'feature',
+        kickerLeft: 'Home & Kitchen',
+        kickerRight: 'Tested Appliances',
+        headline: 'Espresso machines, purifiers & modern living upgrades for less.',
+        body: 'Browse verified pre-owned kitchen appliances and decor with honest condition photos and nationwide station handover.',
+        image: '/src/assets/images/cat_home_appliances_1796022832875.jpg',
+        imageAlt: 'Modern kitchen espresso machine and home appliances on ecom',
+        primaryAction: browseAction('Shop Home & Living', { category: 'furniture', format: 'all' }, 'primary'),
+        secondaryAction: shopAction('Sell Home Appliances', 'light'),
+      },
+      {
+        id: 'feat-sneakers-bags',
+        kind: 'feature',
+        kickerLeft: 'Fashion & Accessories',
+        kickerRight: 'Authentic Finds',
+        headline: 'Limited sneakers, travel bags & everyday classics from local shops.',
+        body: 'Inspect stitching, soles, and seller ratings before placing bids or locking in fixed-price bargains.',
+        image: '/src/assets/images/item_sneakers_limited_1796017925326.jpg',
+        imageAlt: 'Limited edition sneakers available on ecom',
+        primaryAction: browseAction('Shop Fashion & Bags', { category: 'bags', format: 'all' }, 'primary'),
+        secondaryAction: browseAction('Under KSh 5,000', { category: 'all', format: 'buy_it_now' }, 'light'),
+      },
+      {
+        id: 'feat-watches-timepieces',
+        kind: 'feature',
+        kickerLeft: 'Watches & Collectibles',
+        kickerRight: 'Verified Condition',
+        headline: 'Precision chronographs & vintage dials guarded by PIN Escrow.',
+        body: 'Verify bezel engravings and movement accuracy at collection before releasing funds to the shop.',
+        image: '/src/assets/images/item_chronograph_watch_1796017923833.jpg',
+        imageAlt: 'Stainless steel chronograph watch listed on ecom',
+        primaryAction: browseAction('Explore Watches', { category: 'watches', format: 'all' }, 'primary'),
+        secondaryAction: browseAction('Live Watch Auctions', { category: 'watches', format: 'auction' }, 'light'),
+      },
+      {
+        id: 'feat-tools-workshop',
+        kind: 'feature',
+        kickerLeft: 'Tools & Hardware',
+        kickerRight: 'Contractor Ready',
+        headline: 'Cordless power tools, testers & heavy gear built to last.',
+        body: 'Equip your workshop for a fraction of retail or cash out surplus tools with direct bank payouts.',
+        image: '/src/assets/images/cat_tools_hardware_1796841581572.jpg',
+        imageAlt: 'Cordless drills and workshop tools on ecom',
+        primaryAction: browseAction('Browse Tools', { category: 'tools', format: 'all' }, 'primary'),
+        secondaryAction: shopAction('List Your Tools', 'light'),
+      },
+      {
+        id: 'feat-beauty-sports',
+        kind: 'feature',
+        kickerLeft: 'Beauty, Books & Outdoors',
+        kickerRight: 'Circular Commerce',
+        headline: 'From unopened skincare sets to trail bikes and university textbooks.',
+        body: 'Keep high-value everyday items circulating safely across verified Kenyan buyers and independent shops.',
+        image: '/src/assets/images/cat_sports_outdoors_1796022834634.jpg',
+        imageAlt: 'Cycling helmets and outdoor sports equipment on ecom',
+        primaryAction: browseAction('Shop Sports & Outdoors', { category: 'sports', format: 'all' }, 'primary'),
+        secondaryAction: browseAction('Shop Beauty & Books', { category: 'beauty', format: 'all' }, 'light'),
+      },
+    ];
 
-    const orderedFeatureKeysByPlacement: Record<SlidingAdPlacement, string[]> = {
-      home: ['escrow_pin', 'seller_bank_payouts', 'pickup_stations', 'video_auctions'],
-      browse: ['mpesa_pod', 'video_auctions', 'escrow_pin', 'pickup_stations'],
-      item: ['pickup_stations', 'escrow_pin', 'seller_bank_payouts'],
-      sell: ['seller_bank_payouts', 'video_auctions', 'pickup_stations'],
-      messages: ['escrow_pin', 'mpesa_pod', 'seller_bank_payouts'],
-      'my-emart': ['pickup_stations', 'seller_bank_payouts', 'escrow_pin'],
-    };
-
-    // Build dynamic slides from real active listed products in the marketplace
+    // ALL active listed products (never capped — unique per listing id)
+    const seenListingIds = new Set<string>();
     const activeListed = listings
-      .filter(
-        (l) =>
-          l.status === 'active' &&
-          l.id !== excludeListingId &&
-          Array.isArray(l.images) &&
-          l.images.length > 0 &&
-          Boolean(l.images[0])
-      )
+      .filter((l) => {
+        if (
+          l.status !== 'active' ||
+          l.id === excludeListingId ||
+          !Array.isArray(l.images) ||
+          !l.images[0] ||
+          seenListingIds.has(l.id)
+        ) {
+          return false;
+        }
+        seenListingIds.add(l.id);
+        return true;
+      })
       .sort((a, b) => {
         const aScore =
+          (a.isPromoted ? 4 : 0) +
           (a.videoUrl ? 3 : 0) +
           (a.bidCount > 0 ? 2 : 0) +
           (a.watcherIds?.length || 0) * 0.5 +
           (a.soldCount || 0) * 0.25;
         const bScore =
+          (b.isPromoted ? 4 : 0) +
           (b.videoUrl ? 3 : 0) +
           (b.bidCount > 0 ? 2 : 0) +
           (b.watcherIds?.length || 0) * 0.5 +
           (b.soldCount || 0) * 0.25;
         return bScore - aScore || b.createdAt - a.createdAt;
-      })
-      .slice(0, 4);
+      });
 
     const listingSlides: SlidingAdSlide[] = activeListed.map((lst) => {
       const shop =
@@ -605,7 +769,9 @@ export function SlidingMarketplaceAd({
         shopName: resolvedShopName,
         shopLocation: resolvedLocation,
         primaryAction: {
-          label: isAuctionOnly ? `Bid ${formatCurrency(displayPrice)}` : `View · ${formatCurrency(displayPrice)}`,
+          label: isAuctionOnly
+            ? `Bid ${formatCurrency(displayPrice)}`
+            : `View · ${formatCurrency(displayPrice)}`,
           tone: 'primary',
           onClick: () => {
             if (onSelectListing) {
@@ -623,39 +789,205 @@ export function SlidingMarketplaceAd({
       };
     });
 
-    const featureSlides = orderedFeatureKeysByPlacement[placement]
-      .map((k) => featurePool[k])
-      .filter(Boolean);
-
-    // Interleave ecom feature slides and live listed product slides so the carousel alternates naturally
-    const interleaved: SlidingAdSlide[] = [];
-    const maxLen = Math.max(featureSlides.length, listingSlides.length);
-    for (let i = 0; i < maxLen; i += 1) {
-      if (listingSlides[i] && placement !== 'sell') {
-        interleaved.push(listingSlides[i]);
-      }
-      if (featureSlides[i]) {
-        interleaved.push(featureSlides[i]);
-      }
-      if (listingSlides[i] && placement === 'sell') {
-        interleaved.push(listingSlides[i]);
+    // Spotlight active customized Seller Storefronts with live inventory
+    const shopSlides: SlidingAdSlide[] = [];
+    if (shopsById) {
+      const seenShops = new Set<string>();
+      for (const shop of Object.values(shopsById)) {
+        if (!shop || !shop.id || seenShops.has(shop.id)) continue;
+        seenShops.add(shop.id);
+        const shopActiveListings = activeListed.filter(
+          (l) => l.sellerId === shop.id || (shop.firebaseUid && l.sellerFirebaseUid === shop.firebaseUid)
+        );
+        if (shopActiveListings.length === 0 || !shop.shopProfile?.shopName) continue;
+        const heroItem = shopActiveListings[0];
+        shopSlides.push({
+          id: `shop-${shop.id}`,
+          kind: 'shop',
+          kickerLeft: 'Featured ecom Shop',
+          kickerRight: `${shop.positivePercent}% Positive · ${shopActiveListings.length} Active`,
+          headline: shop.shopProfile.heroHeadline || shop.shopProfile.shopName,
+          body:
+            shop.shopProfile.shopTagline ||
+            shop.shopProfile.shopBio ||
+            `Shop curated pre-owned deals from ${shop.shopProfile.shopName} in ${shop.shopProfile.shopAddress || shop.location}.`,
+          image: shop.shopProfile.bannerUrl || heroItem.images[0],
+          imageAlt: `${shop.shopProfile.shopName} storefront spotlight`,
+          shopName: shop.shopProfile.shopName,
+          shopLocation: shop.shopProfile.shopAddress || shop.location,
+          primaryAction: {
+            label: `Visit ${shop.shopProfile.shopName}`,
+            tone: 'primary',
+            onClick: () => {
+              if (onViewSeller) {
+                onViewSeller(shop.id);
+              } else if (onSelectListing) {
+                onSelectListing(heroItem.id);
+              }
+            },
+          },
+          secondaryAction: onSelectListing
+            ? {
+                label: 'View Flagship Item',
+                tone: 'light',
+                onClick: () => onSelectListing(heroItem.id),
+              }
+            : shopAction(),
+        });
       }
     }
 
-    return interleaved.slice(0, 7);
+    return [...featurePool, ...listingSlides, ...shopSlides];
   }, [
-    placement,
     listings,
     shopsById,
     excludeListingId,
     onSelectListing,
     onNavigateBrowse,
     onOpenShop,
+    onViewSeller,
     onOpenCare,
     onOpenOrders,
   ]);
 
-  const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
+  const slidesById = useMemo(() => {
+    const map = new Map<string, SlidingAdSlide>();
+    for (const s of slides) map.set(s.id, s);
+    return map;
+  }, [slides]);
+
+  // Infinite non-repeating deck & rolling history state
+  const deckStateRef = useRef<{
+    epoch: number;
+    unseenQueue: string[];
+  }>({ epoch: 0, unseenQueue: [] });
+
+  const pullNextNonRepeatingId = useCallback(
+    (avoidId?: string): string => {
+      if (slides.length === 0) return '';
+      if (slides.length === 1) return slides[0].id;
+
+      // Filter queue to currently valid slide IDs
+      deckStateRef.current.unseenQueue = deckStateRef.current.unseenQueue.filter((id) =>
+        slidesById.has(id)
+      );
+
+      if (deckStateRef.current.unseenQueue.length === 0) {
+        deckStateRef.current.epoch += 1;
+        deckStateRef.current.unseenQueue = buildNonRepeatingCycle(
+          slides,
+          `${sessionSaltRef.current}::cycle-${deckStateRef.current.epoch}`,
+          avoidId
+        );
+      }
+
+      let nextId = deckStateRef.current.unseenQueue.shift() || slides[0].id;
+      if (nextId === avoidId && deckStateRef.current.unseenQueue.length > 0) {
+        deckStateRef.current.unseenQueue.push(nextId);
+        nextId = deckStateRef.current.unseenQueue.shift() || slides[0].id;
+      }
+      return nextId;
+    },
+    [slides, slidesById]
+  );
+
+  const [carousel, setCarousel] = useState<{
+    history: string[];
+    cursor: number;
+    animDir: 'idle' | 'next' | 'prev';
+  }>(() => ({
+    history: [],
+    cursor: 0,
+    animDir: 'idle',
+  }));
+
+  // Seed initial timeline whenever slides become ready
+  useEffect(() => {
+    if (slides.length === 0) return;
+    setCarousel((prev) => {
+      const cleaned = prev.history.filter((id) => slidesById.has(id));
+      if (cleaned.length >= 2) {
+        const clampedCursor = Math.min(prev.cursor, cleaned.length - 1);
+        return { ...prev, history: cleaned, cursor: clampedCursor };
+      }
+      deckStateRef.current = { epoch: 0, unseenQueue: [] };
+      const first = pullNextNonRepeatingId();
+      const second = pullNextNonRepeatingId(first);
+      const third = pullNextNonRepeatingId(second);
+      return {
+        history: [first, second, third].filter(Boolean),
+        cursor: 1,
+        animDir: 'idle',
+      };
+    });
+  }, [slides, slidesById, pullNextNonRepeatingId]);
+
+  const commitTimerRef = useRef<number | null>(null);
+
+  const commitTransition = useCallback(
+    (dir: 'next' | 'prev') => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+
+      setCarousel((prev) => {
+        if (prev.animDir !== dir || prev.history.length === 0) return prev;
+        if (dir === 'next') {
+          let nextCursor = prev.cursor + 1;
+          const nextHistory = [...prev.history];
+          while (nextHistory.length - 1 - nextCursor < 2) {
+            const tail = nextHistory[nextHistory.length - 1];
+            nextHistory.push(pullNextNonRepeatingId(tail));
+          }
+          // Bound rolling memory to 60 recent items without disrupting current position
+          if (nextHistory.length > 60 && nextCursor > 20) {
+            const drop = nextHistory.length - 50;
+            nextHistory.splice(0, drop);
+            nextCursor -= drop;
+          }
+          return { history: nextHistory, cursor: nextCursor, animDir: 'idle' };
+        } else {
+          let prevCursor = prev.cursor - 1;
+          const nextHistory = [...prev.history];
+          if (prevCursor <= 0) {
+            const head = nextHistory[0];
+            nextHistory.unshift(pullNextNonRepeatingId(head));
+            prevCursor = 1;
+          }
+          return { history: nextHistory, cursor: prevCursor, animDir: 'idle' };
+        }
+      });
+
+      setTotalShownCount((c) => c + 1);
+    },
+    [pullNextNonRepeatingId]
+  );
+
+  const startSlide = useCallback(
+    (dir: 'next' | 'prev') => {
+      if (slides.length <= 1) return;
+      setCarousel((prev) => {
+        if (prev.animDir !== 'idle') return prev;
+        return { ...prev, animDir: dir };
+      });
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+      commitTimerRef.current = window.setTimeout(() => {
+        commitTransition(dir);
+      }, SLIDE_DURATION_MS + 30);
+    },
+    [slides.length, commitTransition]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (slides.length <= 1 || isPaused) return;
@@ -667,22 +999,38 @@ export function SlidingMarketplaceAd({
       return;
     }
     const timer = window.setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % slides.length);
+      startSlide('next');
     }, autoPlayMs);
     return () => window.clearInterval(timer);
-  }, [slides.length, isPaused, autoPlayMs]);
+  }, [slides.length, isPaused, autoPlayMs, startSlide]);
 
-  if (slides.length === 0) return null;
+  if (slides.length === 0 || carousel.history.length === 0) return null;
 
-  const currentSlide = slides[safeIndex];
+  const currId = carousel.history[carousel.cursor] || slides[0].id;
+  const prevId =
+    carousel.history[Math.max(0, carousel.cursor - 1)] || slides[slides.length - 1].id;
+  const nextId =
+    carousel.history[Math.min(carousel.history.length - 1, carousel.cursor + 1)] || slides[0].id;
 
-  const handlePrev = () => {
-    setActiveIndex((prev) => (prev - 1 + slides.length) % slides.length);
-  };
+  const currentSlide = slidesById.get(currId) || slides[0];
+  const prevSlide = slidesById.get(prevId) || slides[0];
+  const nextSlide = slidesById.get(nextId) || slides[0];
+  const paneSlides = [prevSlide, currentSlide, nextSlide];
 
-  const handleNext = () => {
-    setActiveIndex((prev) => (prev + 1) % slides.length);
-  };
+  const trackTransform =
+    carousel.animDir === 'next'
+      ? 'translateX(-200%)'
+      : carousel.animDir === 'prev'
+      ? 'translateX(0%)'
+      : 'translateX(-100%)';
+
+  const outerBleedClass = fullWidth
+    ? 'w-screen relative left-1/2 -translate-x-1/2 bg-[#f7f7f7] border-y border-[#e5e5e5] overflow-hidden text-[#191919]'
+    : 'bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg overflow-hidden text-[#191919]';
+
+  const copyColumnPadding = fullWidth
+    ? 'px-4 sm:px-8 lg:pl-[max(2.5rem,calc((100vw-1280px)/2+1.5rem))] lg:pr-12 py-6 sm:py-9'
+    : 'p-5 sm:p-8 lg:p-10';
 
   return (
     <section
@@ -691,12 +1039,14 @@ export function SlidingMarketplaceAd({
       onMouseLeave={() => setIsPaused(false)}
       onFocus={() => setIsPaused(true)}
       onBlur={() => setIsPaused(false)}
-      className={`bg-[#f7f7f7] border border-[#e5e5e5] rounded-lg overflow-hidden text-[#191919] ${className}`}
+      className={`${outerBleedClass} ${className}`}
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
-        {/* Left Copy & Controls Column — completely separate from the image so wordings never block photos */}
-        <div className="lg:col-span-6 p-5 sm:p-8 lg:p-10 flex flex-col justify-between gap-5 min-w-0 order-last lg:order-first">
-          <div key={currentSlide.id} className="space-y-3.5 min-w-0">
+        {/* Left Copy & Controls Column — completely separate from photography so wordings never block photos */}
+        <div
+          className={`lg:col-span-6 ${copyColumnPadding} flex flex-col justify-between gap-5 min-w-0 order-last lg:order-first`}
+        >
+          <div key={`${currentSlide.id}-${carousel.cursor}`} className="space-y-3.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#707070]">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="text-[#3665f3] font-semibold">{currentSlide.kickerLeft}</span>
@@ -704,7 +1054,7 @@ export function SlidingMarketplaceAd({
                 <span>{currentSlide.kickerRight}</span>
               </div>
               <span className="font-mono text-[11px] text-[#707070] tabular-nums shrink-0">
-                {String(safeIndex + 1).padStart(2, '0')} / {String(slides.length).padStart(2, '0')}
+                Spotlight #{String(totalShownCount).padStart(2, '0')} · {slides.length} Live Stories
               </span>
             </div>
 
@@ -725,9 +1075,7 @@ export function SlidingMarketplaceAd({
                 <span aria-hidden="true" className="text-[#707070]">
                   ·
                 </span>
-                <span className="font-medium text-[#3665f3]">
-                  {currentSlide.shopName}
-                </span>
+                <span className="font-medium text-[#3665f3]">{currentSlide.shopName}</span>
                 <span aria-hidden="true" className="text-[#707070]">
                   ·
                 </span>
@@ -737,6 +1085,20 @@ export function SlidingMarketplaceAd({
                     ? `${currentSlide.listing.bidCount} bids`
                     : `${currentSlide.listing.stock} in stock`}
                 </span>
+              </div>
+            )}
+
+            {currentSlide.kind === 'shop' && currentSlide.shopName && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-[#191919] pt-0.5">
+                <span className="font-semibold text-[#3665f3]">{currentSlide.shopName}</span>
+                {currentSlide.shopLocation && (
+                  <>
+                    <span aria-hidden="true" className="text-[#707070]">
+                      ·
+                    </span>
+                    <span className="text-[#707070]">{currentSlide.shopLocation}</span>
+                  </>
+                )}
               </div>
             )}
 
@@ -769,26 +1131,11 @@ export function SlidingMarketplaceAd({
             </div>
           </div>
 
-          {/* Slide Navigation Controls */}
+          {/* Infinite Stream Navigation Controls */}
           {slides.length > 1 && (
             <div className="pt-3 border-t border-[#e5e5e5] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5" role="tablist" aria-label="Ad slides">
-                {slides.map((sl, idx) => {
-                  const active = idx === safeIndex;
-                  return (
-                    <button
-                      key={sl.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      aria-label={`Show ad ${idx + 1}: ${sl.headline}`}
-                      onClick={() => setActiveIndex(idx)}
-                      className={`h-2 rounded-full transition-all duration-300 ${
-                        active ? 'w-7 bg-[#3665f3]' : 'w-2.5 bg-[#d4d4d4] hover:bg-[#a3a3a3]'
-                      }`}
-                    />
-                  );
-                })}
+              <div className="text-xs text-[#707070] font-medium">
+                Continuous unique discovery · Never repeats back-to-back
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -802,7 +1149,7 @@ export function SlidingMarketplaceAd({
                 </button>
                 <button
                   type="button"
-                  onClick={handlePrev}
+                  onClick={() => startSlide('prev')}
                   aria-label="Previous featured ad"
                   className="w-9 h-9 rounded-full bg-white border border-[#e5e5e5] hover:border-[#3665f3] text-[#191919] flex items-center justify-center transition-colors"
                 >
@@ -810,7 +1157,7 @@ export function SlidingMarketplaceAd({
                 </button>
                 <button
                   type="button"
-                  onClick={handleNext}
+                  onClick={() => startSlide('next')}
                   aria-label="Next featured ad"
                   className="w-9 h-9 rounded-full bg-white border border-[#e5e5e5] hover:border-[#3665f3] text-[#191919] flex items-center justify-center transition-colors"
                 >
@@ -821,7 +1168,7 @@ export function SlidingMarketplaceAd({
           )}
         </div>
 
-        {/* Right Photo Column — 100% Unobstructed Photography Carousel Track */}
+        {/* Right Photo Column — 100% Unobstructed Infinite Carousel Track */}
         <div
           onClick={currentSlide.primaryAction.onClick}
           role="button"
@@ -833,14 +1180,26 @@ export function SlidingMarketplaceAd({
             }
           }}
           aria-label={currentSlide.imageAlt}
-          className="lg:col-span-6 order-first lg:order-last bg-white border-b lg:border-b-0 lg:border-l border-[#e5e5e5] relative overflow-hidden aspect-[16/10] lg:aspect-auto lg:min-h-[340px] cursor-pointer group"
+          className="lg:col-span-6 order-first lg:order-last bg-white border-b lg:border-b-0 lg:border-l border-[#e5e5e5] relative overflow-hidden aspect-[16/10] lg:aspect-auto lg:min-h-[360px] cursor-pointer group"
         >
           <div
-            className="flex h-full w-full transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
-            style={{ transform: `translateX(-${safeIndex * 100}%)` }}
+            onTransitionEnd={() => {
+              if (carousel.animDir === 'next' || carousel.animDir === 'prev') {
+                commitTransition(carousel.animDir);
+              }
+            }}
+            className={`flex h-full w-full ${
+              carousel.animDir === 'idle'
+                ? 'transition-none'
+                : 'transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]'
+            }`}
+            style={{ transform: trackTransform }}
           >
-            {slides.map((sl) => (
-              <div key={sl.id} className="w-full h-full shrink-0 bg-white overflow-hidden">
+            {paneSlides.map((sl, slotIdx) => (
+              <div
+                key={`${slotIdx}-${sl.id}`}
+                className="w-full h-full shrink-0 bg-white overflow-hidden"
+              >
                 {sl.kind === 'listing' ? (
                   <ListingVisual
                     src={sl.image}
