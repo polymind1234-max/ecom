@@ -6,6 +6,8 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
+  inMemoryPersistence,
+  indexedDBLocalPersistence,
   onAuthStateChanged,
   onIdTokenChanged,
   setPersistence,
@@ -90,8 +92,10 @@ export const storage = getStorage(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const authPersistenceReady: Promise<void> = setPersistence(auth, browserLocalPersistence)
+export const authPersistenceReady: Promise<void> = setPersistence(auth, indexedDBLocalPersistence)
+  .catch(() => setPersistence(auth, browserLocalPersistence))
   .catch(() => setPersistence(auth, browserSessionPersistence))
+  .catch(() => setPersistence(auth, inMemoryPersistence))
   .catch(() => undefined);
 
 export enum OperationType {
@@ -177,11 +181,20 @@ void testConnection();
 
 const PENDING_GOOGLE_TERMS_KEY = 'ecom_pending_google_terms';
 
-function isEmbeddedIframe(): boolean {
+export function isEmbeddedIframe(): boolean {
   try {
     return window.self !== window.top;
   } catch {
     return true;
+  }
+}
+
+export class FirebaseAuthUiError extends Error {
+  public code: string;
+  constructor(message: string, code = '') {
+    super(message);
+    this.name = 'FirebaseAuthUiError';
+    this.code = code;
   }
 }
 
@@ -196,7 +209,9 @@ export function formatFirebaseAuthError(err: unknown): string {
     case 'auth/unauthorized-domain':
       return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
     case 'auth/popup-blocked':
-      return `Google sign-in popup was blocked by your browser for ${host}. Please allow popups for this site and try again.`;
+      return isEmbeddedIframe()
+        ? `Your browser blocked the Google sign-in popup inside the AI Studio preview frame. Allow popups for ${host} or open ecom in a new tab below.`
+        : `Google sign-in popup was blocked by your browser for ${host}. Please allow popups for this site and try again.`;
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return 'Google sign-in was cancelled before finishing. Please try again.';
@@ -205,7 +220,7 @@ export function formatFirebaseAuthError(err: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error contacting Google Sign-In. Check your connection or disable tracker blockers.';
     case 'auth/web-storage-unsupported':
-      return 'Browser storage/cookies are blocked. Enable cookies or exit strict private mode to sign in.';
+      return 'Browser storage/cookies are blocked. Enable cookies or open ecom in a new tab to sign in.';
     case 'auth/invalid-api-key':
       return 'Firebase API key configuration is invalid or restricted for this domain.';
     default: {
@@ -246,10 +261,31 @@ export async function signInWithGooglePopup(options?: {
         await signInWithRedirect(auth, googleProvider);
         return { firebaseUser: null, idToken: null, redirected: true };
       } catch (redirectErr) {
-        throw new Error(formatFirebaseAuthError(redirectErr));
+        const redirectCode =
+          typeof redirectErr === 'object' && redirectErr !== null && 'code' in redirectErr
+            ? String((redirectErr as { code?: unknown }).code || '')
+            : '';
+        throw new FirebaseAuthUiError(formatFirebaseAuthError(redirectErr), redirectCode);
       }
     }
-    throw new Error(formatFirebaseAuthError(err));
+    throw new FirebaseAuthUiError(formatFirebaseAuthError(err), code);
+  }
+}
+
+export async function readFirestoreTermsAcceptance(
+  uid: string
+): Promise<string | null> {
+  const safeUid = normalizeId(uid);
+  if (!safeUid || !auth.currentUser) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users_private', safeUid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { termsAcceptedVersion?: unknown };
+    return typeof data.termsAcceptedVersion === 'string' && data.termsAcceptedVersion.trim()
+      ? data.termsAcceptedVersion.trim()
+      : null;
+  } catch {
+    return null;
   }
 }
 

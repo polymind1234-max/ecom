@@ -1,6 +1,6 @@
-import { Bell, ChevronDown, ChevronUp, FileCheck2, ShieldCheck } from 'lucide-react';
+import { Bell, ChevronDown, ChevronUp, ExternalLink, FileCheck2, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { getCurrentFirebaseIdToken, signInWithGooglePopup } from '../firebase';
+import { auth, getCurrentFirebaseIdToken, isEmbeddedIframe, signInWithGooglePopup } from '../firebase';
 import {
   ECOM_TERMS_VERSION,
   ECOM_USER_AGREEMENT_SECTIONS,
@@ -107,6 +107,8 @@ export function AuthModal({
 
   const [termsAgreed, setTermsAgreed] = useState(false);
   const [policyExpanded, setPolicyExpanded] = useState(false);
+  const [needsPolicyHighlight, setNeedsPolicyHighlight] = useState(false);
+  const [popupBlockedInIframe, setPopupBlockedInIframe] = useState(false);
 
   const [emailBusy, setEmailBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -118,6 +120,8 @@ export function AuthModal({
     if (open) {
       setError(null);
       setNotice(null);
+      setNeedsPolicyHighlight(false);
+      setPopupBlockedInIframe(false);
       if (!currentUser) {
         setTermsAgreed(false);
       }
@@ -148,14 +152,51 @@ export function AuthModal({
   const pushPermission = getBrowserNotificationPermission();
   const effectivePushEnabled = Boolean(pushEnabled ?? currentUser?.pushNotificationsEnabled);
 
-  const handleGoogleSignIn = async () => {
+  const handleContinueExistingFirebaseUser = async () => {
     if (!termsAgreed) {
+      setNeedsPolicyHighlight(true);
       setError('Please review and accept the ecom User Agreement & Policies before continuing.');
       setPolicyExpanded(true);
       return;
     }
     setBusy(true);
     setError(null);
+    setPopupBlockedInIframe(false);
+    setNeedsPolicyHighlight(false);
+    try {
+      const existingIdToken = await getCurrentFirebaseIdToken(true);
+      if (!existingIdToken) {
+        setError('Your Google session expired. Please click "Continue with Google" below.');
+        return;
+      }
+      const existingRes = await onFirebaseLogin(existingIdToken, true, ECOM_TERMS_VERSION);
+      if (existingRes.ok) {
+        onClose();
+      } else {
+        setError(existingRes.error || 'Could not complete Google sign-in.');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not verify your Google session. Please try again.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (!termsAgreed) {
+      setNeedsPolicyHighlight(true);
+      setError('Please review and accept the ecom User Agreement & Policies before continuing.');
+      setPolicyExpanded(true);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setPopupBlockedInIframe(false);
+    setNeedsPolicyHighlight(false);
     try {
       // If user just returned from Google redirect or reloaded and needed to accept terms, reuse active Firebase user
       if (authReason && authReason.toLowerCase().includes('user agreement')) {
@@ -179,6 +220,18 @@ export function AuthModal({
         setError(res.error || 'Could not sign in with Google.');
       }
     } catch (err) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (
+        isEmbeddedIframe() &&
+        (errCode === 'auth/popup-blocked' ||
+          errCode === 'auth/web-storage-unsupported' ||
+          errCode === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        setPopupBlockedInIframe(true);
+      }
       setError(
         err instanceof Error && err.message
           ? err.message
@@ -192,12 +245,15 @@ export function AuthModal({
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!termsAgreed) {
+      setNeedsPolicyHighlight(true);
       setError('Please accept the ecom User Agreement & Policies to sign in.');
       setPolicyExpanded(true);
       return;
     }
     setBusy(true);
     setError(null);
+    setPopupBlockedInIframe(false);
+    setNeedsPolicyHighlight(false);
     const res = await onLogin(identifier, password, true, ECOM_TERMS_VERSION);
     setBusy(false);
     if (res.ok) onClose();
@@ -207,12 +263,15 @@ export function AuthModal({
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!termsAgreed) {
+      setNeedsPolicyHighlight(true);
       setError('Please accept the ecom User Agreement & Policies to create your account.');
       setPolicyExpanded(true);
       return;
     }
     setBusy(true);
     setError(null);
+    setPopupBlockedInIframe(false);
+    setNeedsPolicyHighlight(false);
     const res = await onRegister({
       displayName,
       email,
@@ -624,7 +683,13 @@ export function AuthModal({
               </p>
             </div>
             {/* Mandatory User Agreement & Policies */}
-            <div className="border border-slate-200 rounded-xl bg-slate-50/80 p-3.5 space-y-2.5">
+            <div
+              className={`border rounded-xl p-3.5 space-y-2.5 transition-colors ${
+                needsPolicyHighlight && !termsAgreed
+                  ? 'border-red-400 bg-red-50/60'
+                  : 'border-slate-200 bg-slate-50/80'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="w-4 h-4 text-[#0064D2] shrink-0" />
@@ -667,7 +732,10 @@ export function AuthModal({
                   checked={termsAgreed}
                   onChange={(e) => {
                     setTermsAgreed(e.target.checked);
-                    if (e.target.checked) setError(null);
+                    if (e.target.checked) {
+                      setError(null);
+                      setNeedsPolicyHighlight(false);
+                    }
                   }}
                   className="mt-0.5 w-4 h-4 accent-[#0064D2] rounded shrink-0"
                 />
@@ -688,14 +756,47 @@ export function AuthModal({
               </label>
             </div>
 
+            {auth.currentUser && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleContinueExistingFirebaseUser}
+                className="w-full py-2.5 px-4 bg-[#0064D2] hover:bg-[#0052ad] disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors"
+              >
+                {busy
+                  ? 'Signing in...'
+                  : `Continue as ${auth.currentUser.email || auth.currentUser.displayName || 'active Google account'}`}
+              </button>
+            )}
+
             <button
               type="button"
               disabled={busy}
               onClick={handleGoogleSignIn}
               className="w-full py-2.5 px-4 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-900 text-sm font-semibold rounded-lg transition-colors"
             >
-              Continue with Google
+              {busy ? 'Connecting to Google...' : 'Continue with Google'}
             </button>
+
+            {(error || popupBlockedInIframe) && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 space-y-2"
+              >
+                {error && <p className="font-medium leading-relaxed">{error}</p>}
+                {popupBlockedInIframe && (
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '/'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+                  >
+                    <span>Open ecom in a new tab to sign in</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center gap-3 text-xs text-slate-400">
               <span className="flex-1 h-px bg-slate-200" />

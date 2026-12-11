@@ -59,13 +59,13 @@ export function securityHeadersMiddleware(
     'Content-Security-Policy',
     [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://*.firebaseapp.com",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://ssl.gstatic.com https://www.google.com https://www.googleapis.com https://*.firebaseapp.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       "media-src 'self' blob: https:",
       "connect-src 'self' wss: ws: https:",
-      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+      "frame-src 'self' https://accounts.google.com https://apis.google.com https://*.firebaseapp.com https://*.google.com",
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -343,9 +343,9 @@ async function verifyFirebaseJwtWithGoogleCerts(
   if (payload.aud !== firebaseProjectId) return null;
   if (payload.iss !== `https://securetoken.google.com/${firebaseProjectId}`) return null;
   if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) return null;
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 60) return null;
-  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
-  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 300) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 600) return null;
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 600) return null;
 
   let certs = await getGooglePublicCerts(false);
   let pem = certs[header.kid];

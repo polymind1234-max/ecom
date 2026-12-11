@@ -37,6 +37,7 @@ import {
   deleteListingFromFirestore,
   ensureFirebaseEmailSession,
   markReminderReadInFirestore,
+  readFirestoreTermsAcceptance,
   removePushSubscriptionFromFirestore,
   signOutFirebase,
   subscribeFirebaseAuth,
@@ -503,27 +504,51 @@ export default function App() {
 
     const exchangeFirebaseToken = async (
       idToken: string,
-      termsAccepted?: boolean
+      termsAccepted?: boolean,
+      fbUid?: string
     ): Promise<void> => {
       if (firebaseAuthInFlightRef.current) return;
       firebaseAuthInFlightRef.current = true;
       try {
-        const res = await fetch('/api/auth/firebase', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            idToken,
-            ...(termsAccepted ? { termsAccepted: true, termsVersion: ECOM_TERMS_VERSION } : {}),
-          }),
-        });
+        const postExchange = async (
+          acceptTerms?: boolean,
+          acceptedTermsVersion = ECOM_TERMS_VERSION
+        ) => {
+          const res = await fetch('/api/auth/firebase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              idToken,
+              ...(acceptTerms ? { termsAccepted: true, termsVersion: acceptedTermsVersion } : {}),
+            }),
+          });
+          const rawText = await res.text();
+          let data: Record<string, unknown> = {};
+          try {
+            data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+          } catch {
+            data = {};
+          }
+          return { res, data };
+        };
+
+        let { res, data } = await postExchange(termsAccepted, ECOM_TERMS_VERSION);
         if (!active) return;
-        const rawText = await res.text();
-        let data: Record<string, unknown> = {};
-        try {
-          data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-        } catch {
-          data = {};
+
+        if (res.status === 400 && data.requiresTermsAcceptance && !termsAccepted) {
+          const targetUid = fbUid || auth.currentUser?.uid || '';
+          const savedTermsVersion = targetUid
+            ? await readFirestoreTermsAcceptance(targetUid)
+            : null;
+          if (!active) return;
+          if (savedTermsVersion) {
+            const retried = await postExchange(true, savedTermsVersion);
+            if (!active) return;
+            res = retried.res;
+            data = retried.data;
+          }
         }
+
         if (res.ok && data.user && typeof data.token === 'string') {
           useFirebaseBearerRef.current = Boolean(data.useFirebaseBearerToken);
           setToken(data.token);
@@ -539,11 +564,15 @@ export default function App() {
       }
     };
 
-    // Process any pending Google OAuth redirect result (mobile / popup-blocked fallback outside iframe)
-    consumeGoogleRedirectResult()
-      .then((redirectRes) => {
+    // Process any pending Google OAuth redirect result BEFORE subscribing to auth state
+    const redirectPromise = consumeGoogleRedirectResult()
+      .then(async (redirectRes) => {
         if (!active || !redirectRes || explicitLogoutRef.current) return;
-        void exchangeFirebaseToken(redirectRes.idToken, redirectRes.termsAccepted);
+        await exchangeFirebaseToken(
+          redirectRes.idToken,
+          redirectRes.termsAccepted,
+          redirectRes.firebaseUser.uid
+        );
       })
       .catch((err) => {
         if (!active) return;
@@ -555,10 +584,11 @@ export default function App() {
       });
 
     const unsubAuth = subscribeFirebaseAuth(async (fbUser) => {
-      if (!fbUser || explicitLogoutRef.current || tokenRef.current) return;
+      await redirectPromise;
+      if (!active || !fbUser || explicitLogoutRef.current || tokenRef.current) return;
       try {
         const idToken = await fbUser.getIdToken();
-        await exchangeFirebaseToken(idToken);
+        await exchangeFirebaseToken(idToken, false, fbUser.uid);
       } catch {
         // Ignore silent restore errors
       }
@@ -1490,12 +1520,38 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier, password, termsAccepted, termsVersion }),
     });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
+    const rawText = await res.text();
+    let data: {
+      token?: string;
+      user?: UserPublic;
+      error?: string;
+    } = {};
+    try {
+      data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      const errMsg = typeof data.error === 'string' ? data.error : 'Invalid credentials.';
+      if (
+        res.status === 401 &&
+        identifier.includes('@') &&
+        !errMsg.includes('Continue with Google')
+      ) {
+        const fbToken = await ensureFirebaseEmailSession(identifier, password, 'login');
+        if (fbToken) {
+          return await handleFirebaseLogin(fbToken, termsAccepted, termsVersion);
+        }
+      }
+      return { ok: false, error: errMsg };
+    }
+    if (!data.token || !data.user) {
+      return { ok: false, error: 'Invalid response from authentication server.' };
+    }
     explicitLogoutRef.current = false;
     setToken(data.token);
     setCurrentUser(data.user);
-    void syncFirebaseAccountSession(data.token, data.user.email || identifier, password, 'login');
+    await syncFirebaseAccountSession(data.token, data.user.email || identifier, password, 'login');
     return { ok: true };
   };
 
@@ -1612,14 +1668,28 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
+    const rawText = await res.text();
+    let data: {
+      token?: string;
+      user?: UserPublic;
+      error?: string;
+      emailNotification?: EmailNotificationLogEntry | null;
+    } = {};
+    try {
+      data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+    } catch {
+      data = {};
+    }
+    if (!res.ok) return { ok: false, error: data.error || 'Could not create account.' };
+    if (!data.token || !data.user) {
+      return { ok: false, error: 'Invalid response from registration server.' };
+    }
     explicitLogoutRef.current = false;
     setToken(data.token);
     setCurrentUser(data.user);
-    void syncFirebaseAccountSession(data.token, params.email, params.password, 'register');
+    await syncFirebaseAccountSession(data.token, params.email, params.password, 'register');
     if (data.emailNotification) {
-      const eml = data.emailNotification as EmailNotificationLogEntry;
+      const eml = data.emailNotification;
       setEmailLogs((prev) => [eml, ...prev]);
       pushNotification({
         type: 'order',

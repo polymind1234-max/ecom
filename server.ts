@@ -699,7 +699,18 @@ app.post('/api/auth/login', authLimiter, (req, res) => {
     return;
   }
   const user = store.findUserByEmailOrUsername(cleanId);
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  if (!user) {
+    recordLoginFailure(cleanId, ip);
+    res.status(401).json({ error: 'Invalid credentials.' });
+    return;
+  }
+  if (user.passwordHash.startsWith('fb:')) {
+    res.status(401).json({
+      error: 'This account uses Google Sign-In. Please click "Continue with Google" above.',
+    });
+    return;
+  }
+  if (!verifyPassword(password, user.passwordHash)) {
     recordLoginFailure(cleanId, ip);
     res.status(401).json({ error: 'Invalid credentials.' });
     return;
