@@ -1,17 +1,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import type { Request, Response, NextFunction } from 'express';
 
 // Load Firebase public config once for server-side ID token verification
-let firebaseApiKey = '';
+let firebaseApiKey = (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
+let firebaseProjectId = (
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  process.env.FIREBASE_PROJECT_ID ||
+  ''
+).trim();
+
 try {
-  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-    firebaseApiKey = parsed.apiKey || '';
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        apiKey?: string;
+        projectId?: string;
+      };
+      if (!firebaseApiKey && parsed.apiKey) firebaseApiKey = parsed.apiKey.trim();
+      if (!firebaseProjectId && parsed.projectId) firebaseProjectId = parsed.projectId.trim();
+      break;
+    }
   }
 } catch {
-  firebaseApiKey = '';
+  // Use env overrides if config file cannot be read
 }
 
 export function getClientIp(req: Request): string {
@@ -40,13 +59,13 @@ export function securityHeadersMiddleware(
     'Content-Security-Policy',
     [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://*.firebaseapp.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       "media-src 'self' blob: https:",
       "connect-src 'self' wss: ws: https:",
-      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -237,13 +256,145 @@ export function sanitizeIdentifierCode(value: unknown, maxLen = 32): string {
     .slice(0, maxLen);
 }
 
-export async function verifyFirebaseIdToken(idToken: string): Promise<{
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> = {};
+let cachedCertsExpiresAt = 0;
+let lastForcedCertRefreshAt = 0;
+
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && Object.keys(cachedCerts).length > 0 && now < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  if (forceRefresh && now - lastForcedCertRefreshAt < 60_000 && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  if (forceRefresh) {
+    lastForcedCertRefreshAt = now;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, { signal: controller.signal });
+    if (!res.ok) return cachedCerts;
+    const certs = (await res.json()) as Record<string, string>;
+    if (!certs || typeof certs !== 'object') return cachedCerts;
+
+    const cc = res.headers.get('cache-control') || '';
+    const maxAgeMatch = /max-age=(\d+)/i.exec(cc);
+    const maxAgeMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600_000;
+    cachedCerts = certs;
+    cachedCertsExpiresAt = Date.now() + maxAgeMs;
+    return cachedCerts;
+  } catch {
+    return cachedCerts;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function decodeJwtPart<T>(segment: string): T | null {
+  try {
+    const json = Buffer.from(segment, 'base64url').toString('utf8');
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
+}
+
+export interface VerifiedFirebaseTokenUser {
   uid: string;
   email: string;
   emailVerified: boolean;
   displayName: string;
-} | null> {
-  if (!firebaseApiKey || !idToken || typeof idToken !== 'string' || idToken.length > 8192) {
+  signInProvider?: string;
+}
+
+async function verifyFirebaseJwtWithGoogleCerts(
+  idToken: string
+): Promise<VerifiedFirebaseTokenUser | null> {
+  if (!firebaseProjectId) return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return null;
+
+  const header = decodeJwtPart<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeJwtPart<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+    firebase?: { sign_in_provider?: string };
+  }>(payloadB64);
+
+  if (!header || !payload) return null;
+  if (header.alg !== 'RS256' || !header.kid || typeof header.kid !== 'string') return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== firebaseProjectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${firebaseProjectId}`) return null;
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 60) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
+
+  let certs = await getGooglePublicCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await getGooglePublicCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem) return null;
+
+  try {
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signatureValid = verifier.verify(pem, Buffer.from(signatureB64, 'base64url'));
+    if (!signatureValid) return null;
+  } catch {
+    return null;
+  }
+
+  const email = typeof payload.email === 'string' ? payload.email.trim() : '';
+  if (!email) return null;
+
+  return {
+    uid: payload.sub,
+    email,
+    emailVerified: Boolean(payload.email_verified),
+    displayName:
+      typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : email.split('@')[0] || 'ecom User',
+    signInProvider: payload.firebase?.sign_in_provider,
+  };
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<VerifiedFirebaseTokenUser | null> {
+  if (!idToken || typeof idToken !== 'string' || idToken.length > 8192) {
+    return null;
+  }
+
+  // Primary: offline-capable cryptographic RS256 verification against Google Secure Token certs
+  const jwtVerified = await verifyFirebaseJwtWithGoogleCerts(idToken);
+  if (jwtVerified) {
+    return jwtVerified;
+  }
+
+  // Fallback: Google Identity Toolkit accounts:lookup (requires unrestricted server API key)
+  if (!firebaseApiKey) {
     return null;
   }
   const controller = new AbortController();
@@ -267,6 +418,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
         email?: string;
         emailVerified?: boolean;
         displayName?: string;
+        providerUserInfo?: { providerId?: string }[];
       }[];
     };
     const u = data.users?.[0];
@@ -276,6 +428,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<{
       email: u.email,
       emailVerified: Boolean(u.emailVerified),
       displayName: u.displayName || u.email.split('@')[0] || 'ecom User',
+      signInProvider: u.providerUserInfo?.[0]?.providerId,
     };
   } catch {
     return null;

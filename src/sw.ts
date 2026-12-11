@@ -93,7 +93,8 @@ registerRoute(
   ({ request, url }) =>
     request.mode === 'navigate' &&
     !url.pathname.startsWith('/api/') &&
-    !url.pathname.startsWith('/uploads/'),
+    !url.pathname.startsWith('/uploads/') &&
+    !url.pathname.startsWith('/__/'),
   new NetworkFirst({
     cacheName: 'app-pages-cache',
     networkTimeoutSeconds: 4,

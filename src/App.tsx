@@ -32,12 +32,15 @@ const CustomerCareModal = lazy(() =>
   import('./components/CustomerCareModal').then((m) => ({ default: m.CustomerCareModal }))
 );
 import {
+  auth,
+  consumeGoogleRedirectResult,
   deleteListingFromFirestore,
   ensureFirebaseEmailSession,
   markReminderReadInFirestore,
   removePushSubscriptionFromFirestore,
   signOutFirebase,
   subscribeFirebaseAuth,
+  subscribeFirebaseIdToken,
   subscribeFirestoreLiveSync,
   subscribePublicListings,
   subscribePublicShops,
@@ -183,6 +186,8 @@ export default function App() {
   const shopsByIdRef = useRef(shopsById);
   const activePushSubIdRef = useRef<string | null>(null);
   const explicitLogoutRef = useRef(false);
+  const useFirebaseBearerRef = useRef(false);
+  const firebaseAuthInFlightRef = useRef(false);
   const urlHydratedRef = useRef(false);
   const autoOpenedRequestIdsRef = useRef<Set<string>>(new Set());
   const toastTimersRef = useRef<Set<number>>(new Set());
@@ -492,33 +497,93 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Keep Google/Firebase Auth session restored across page reloads
+  // Keep Google/Firebase Auth session restored across page reloads and OAuth redirects
   useEffect(() => {
-    const unsub = subscribeFirebaseAuth(async (fbUser) => {
-      if (!fbUser || explicitLogoutRef.current || tokenRef.current) return;
+    let active = true;
+
+    const exchangeFirebaseToken = async (
+      idToken: string,
+      termsAccepted?: boolean
+    ): Promise<void> => {
+      if (firebaseAuthInFlightRef.current) return;
+      firebaseAuthInFlightRef.current = true;
       try {
-        const idToken = await fbUser.getIdToken();
         const res = await fetch('/api/auth/firebase', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
+          body: JSON.stringify({
+            idToken,
+            ...(termsAccepted ? { termsAccepted: true, termsVersion: ECOM_TERMS_VERSION } : {}),
+          }),
         });
-        if (res.ok) {
-          const data = await res.json();
-          setToken(data.token);
-          setCurrentUser(data.user);
-        } else if (res.status === 400) {
-          const errData = await res.json().catch(() => ({}));
-          if (errData?.requiresTermsAcceptance) {
-            openAuthModal('accept the updated ecom User Agreement & Policies to continue');
-          }
+        if (!active) return;
+        const rawText = await res.text();
+        let data: Record<string, unknown> = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+        } catch {
+          data = {};
         }
+        if (res.ok && data.user && typeof data.token === 'string') {
+          useFirebaseBearerRef.current = Boolean(data.useFirebaseBearerToken);
+          setToken(data.token);
+          setCurrentUser(data.user as UserPublic);
+          syncUserProfileToFirestore(data.user as UserPublic).catch(() => {});
+        } else if (res.status === 400 && data.requiresTermsAcceptance) {
+          openAuthModal('accept the updated ecom User Agreement & Policies to continue');
+        }
+      } catch {
+        // Ignore silent restore errors
+      } finally {
+        firebaseAuthInFlightRef.current = false;
+      }
+    };
+
+    // Process any pending Google OAuth redirect result (mobile / popup-blocked fallback outside iframe)
+    consumeGoogleRedirectResult()
+      .then((redirectRes) => {
+        if (!active || !redirectRes || explicitLogoutRef.current) return;
+        void exchangeFirebaseToken(redirectRes.idToken, redirectRes.termsAccepted);
+      })
+      .catch((err) => {
+        if (!active) return;
+        pushNotification({
+          type: 'order',
+          title: 'Google sign-in issue',
+          body: err instanceof Error ? err.message : 'Could not complete Google sign-in redirect.',
+        });
+      });
+
+    const unsubAuth = subscribeFirebaseAuth(async (fbUser) => {
+      if (!fbUser || explicitLogoutRef.current || tokenRef.current) return;
+      try {
+        const idToken = await fbUser.getIdToken();
+        await exchangeFirebaseToken(idToken);
       } catch {
         // Ignore silent restore errors
       }
     });
-    return () => unsub();
-  }, [openAuthModal]);
+
+    const unsubIdToken = subscribeFirebaseIdToken(async (fbUser) => {
+      if (!fbUser || explicitLogoutRef.current || !useFirebaseBearerRef.current || !tokenRef.current) {
+        return;
+      }
+      try {
+        const freshToken = await fbUser.getIdToken();
+        if (active && freshToken && freshToken !== tokenRef.current) {
+          setToken(freshToken);
+        }
+      } catch {
+        // Ignore token refresh errors
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      unsubIdToken();
+    };
+  }, [openAuthModal, pushNotification]);
 
   // Real-time Firestore live sync for signed-in Firebase users
   useEffect(() => {
@@ -1439,19 +1504,89 @@ export default function App() {
     termsAccepted = true,
     termsVersion = ECOM_TERMS_VERSION
   ) => {
-    const res = await fetch('/api/auth/firebase', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken, termsAccepted, termsVersion }),
-    });
-    const data = await res.json();
-    if (!res.ok) return { ok: false, error: data.error };
+    let res: Response;
+    try {
+      res = await fetch('/api/auth/firebase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken, termsAccepted, termsVersion }),
+      });
+    } catch {
+      const fbUser = auth.currentUser;
+      if (fbUser && termsAccepted) {
+        const displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'ecom Member';
+        const initials =
+          displayName
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('') || 'EC';
+        const fallbackUser: UserPublic = {
+          id: `fb-${fbUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`,
+          firebaseUid: fbUser.uid,
+          username: (fbUser.email || fbUser.uid).split('@')[0] || 'member',
+          displayName,
+          email: fbUser.email || '',
+          phone: '',
+          whatsapp: '',
+          avatarInitials: initials,
+          location: 'Worldwide',
+          availablePayoutBalance: 0,
+          totalWithdrawnToBank: 0,
+          feedbackScore: 0,
+          positivePercent: 100,
+          itemsSold: 0,
+          memberSince: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          termsAcceptedVersion: termsVersion,
+          termsAcceptedAt: Date.now(),
+        };
+        useFirebaseBearerRef.current = true;
+        explicitLogoutRef.current = false;
+        setToken(idToken);
+        setCurrentUser(fallbackUser);
+        syncUserProfileToFirestore(fallbackUser).catch(() => {});
+        return { ok: true };
+      }
+      return { ok: false, error: 'Could not reach authentication server. Please check your connection.' };
+    }
+
+    const rawText = await res.text();
+    let data: {
+      token?: string;
+      useFirebaseBearerToken?: boolean;
+      user?: UserPublic;
+      error?: string;
+      emailNotification?: EmailNotificationLogEntry | null;
+    } = {};
+    try {
+      data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+    } catch {
+      data = {};
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (res.status === 404
+            ? 'Authentication API route (/api/auth/firebase) is not reachable on this deployment.'
+            : `Sign-in failed (${res.status}). Please try again.`),
+      };
+    }
+
+    if (!data.token || !data.user) {
+      return { ok: false, error: 'Invalid response from authentication server.' };
+    }
+
+    useFirebaseBearerRef.current = Boolean(data.useFirebaseBearerToken);
     explicitLogoutRef.current = false;
     setToken(data.token);
     setCurrentUser(data.user);
     syncUserProfileToFirestore(data.user).catch(() => {});
     if (data.emailNotification) {
-      const eml = data.emailNotification as EmailNotificationLogEntry;
+      const eml = data.emailNotification;
       setEmailLogs((prev) => [eml, ...prev]);
       pushNotification({
         type: 'order',
@@ -1808,6 +1943,7 @@ export default function App() {
 
   const handleLogout = () => {
     explicitLogoutRef.current = true;
+    useFirebaseBearerRef.current = false;
     setToken(null);
     setCurrentUser(null);
     setPushEnabled(false);

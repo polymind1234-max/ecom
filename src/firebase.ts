@@ -1,11 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
+  onIdTokenChanged,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -64,11 +70,29 @@ import type {
   UserReminderMessage,
 } from './types';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseConfig.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseConfig.appId,
+  firestoreDatabaseId:
+    import.meta.env.VITE_FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId,
+};
+
+const app = initializeApp(resolvedFirebaseConfig);
+export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const authPersistenceReady: Promise<void> = setPersistence(auth, browserLocalPersistence)
+  .catch(() => setPersistence(auth, browserSessionPersistence))
+  .catch(() => undefined);
 
 export enum OperationType {
   CREATE = 'create',
@@ -151,13 +175,124 @@ async function testConnection(): Promise<void> {
 
 void testConnection();
 
-export async function signInWithGooglePopup(): Promise<{
+const PENDING_GOOGLE_TERMS_KEY = 'ecom_pending_google_terms';
+
+function isEmbeddedIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-blocked':
+      return `Google sign-in popup was blocked by your browser for ${host}. Please allow popups for this site and try again.`;
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled before finishing. Please try again.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is not enabled in Firebase Console → Authentication → Sign-in method.';
+    case 'auth/network-request-failed':
+      return 'Network error contacting Google Sign-In. Check your connection or disable tracker blockers.';
+    case 'auth/web-storage-unsupported':
+      return 'Browser storage/cookies are blocked. Enable cookies or exit strict private mode to sign in.';
+    case 'auth/invalid-api-key':
+      return 'Firebase API key configuration is invalid or restricted for this domain.';
+    default: {
+      if (err instanceof Error && err.message) {
+        return code ? `${err.message} (${code})` : err.message;
+      }
+      return 'Google sign-in could not be completed. Please try again.';
+    }
+  }
+}
+
+export async function signInWithGooglePopup(options?: {
+  termsAccepted?: boolean;
+}): Promise<{
+  firebaseUser: FirebaseUser | null;
+  idToken: string | null;
+  redirected: boolean;
+}> {
+  await authPersistenceReady;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const idToken = await result.user.getIdToken();
+    return { firebaseUser: result.user, idToken, redirected: false };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment') &&
+      !isEmbeddedIframe()
+    ) {
+      try {
+        if (options?.termsAccepted) {
+          window.sessionStorage.setItem(PENDING_GOOGLE_TERMS_KEY, '1');
+        }
+        await signInWithRedirect(auth, googleProvider);
+        return { firebaseUser: null, idToken: null, redirected: true };
+      } catch (redirectErr) {
+        throw new Error(formatFirebaseAuthError(redirectErr));
+      }
+    }
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function consumeGoogleRedirectResult(): Promise<{
   firebaseUser: FirebaseUser;
   idToken: string;
-}> {
-  const result = await signInWithPopup(auth, googleProvider);
-  const idToken = await result.user.getIdToken();
-  return { firebaseUser: result.user, idToken };
+  termsAccepted: boolean;
+} | null> {
+  await authPersistenceReady;
+  let termsAccepted = false;
+  try {
+    termsAccepted = window.sessionStorage.getItem(PENDING_GOOGLE_TERMS_KEY) === '1';
+  } catch {
+    termsAccepted = false;
+  }
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    try {
+      window.sessionStorage.removeItem(PENDING_GOOGLE_TERMS_KEY);
+    } catch {
+      // Ignore storage cleanup error
+    }
+    const idToken = await result.user.getIdToken();
+    return { firebaseUser: result.user, idToken, termsAccepted };
+  } catch (err) {
+    try {
+      window.sessionStorage.removeItem(PENDING_GOOGLE_TERMS_KEY);
+    } catch {
+      // Ignore
+    }
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  await authPersistenceReady;
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
 }
 
 export async function ensureFirebaseEmailSession(
@@ -166,6 +301,7 @@ export async function ensureFirebaseEmailSession(
   mode: 'login' | 'register'
 ): Promise<string | null> {
   try {
+    await authPersistenceReady;
     const cleanEmail = email.trim();
     if (!cleanEmail || !password) return null;
     if (mode === 'register') {
@@ -185,6 +321,11 @@ export async function ensureFirebaseEmailSession(
 }
 
 export async function signOutFirebase(): Promise<void> {
+  try {
+    window.sessionStorage.removeItem(PENDING_GOOGLE_TERMS_KEY);
+  } catch {
+    // Ignore
+  }
   await signOut(auth);
 }
 
@@ -192,6 +333,12 @@ export function subscribeFirebaseAuth(
   cb: (fbUser: FirebaseUser | null) => void
 ): () => void {
   return onAuthStateChanged(auth, cb);
+}
+
+export function subscribeFirebaseIdToken(
+  cb: (fbUser: FirebaseUser | null) => void
+): () => void {
+  return onIdTokenChanged(auth, cb);
 }
 
 function normalizeId(raw: string): string {

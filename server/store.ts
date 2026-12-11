@@ -148,7 +148,10 @@ interface DatabaseSchema {
   treasury: DigitalTreasuryState;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SOURCE_DATA_DIR = path.resolve(process.cwd(), 'data');
+const SOURCE_DB_PATH = path.join(SOURCE_DATA_DIR, 'emart-db.json');
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const DATA_DIR = IS_VERCEL ? path.join('/tmp', 'ecom-data') : SOURCE_DATA_DIR;
 const DB_PATH = path.join(DATA_DIR, 'emart-db.json');
 
 function createEmptyDatabase(): DatabaseSchema {
@@ -259,8 +262,13 @@ class MarketplaceStore {
 
   private load(): DatabaseSchema {
     try {
-      if (fs.existsSync(DB_PATH)) {
-        const raw = fs.readFileSync(DB_PATH, 'utf8');
+      const readTarget = fs.existsSync(DB_PATH)
+        ? DB_PATH
+        : IS_VERCEL && fs.existsSync(SOURCE_DB_PATH)
+        ? SOURCE_DB_PATH
+        : '';
+      if (readTarget) {
+        const raw = fs.readFileSync(readTarget, 'utf8');
         const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
         if (parsed && Array.isArray(parsed.listings) && Array.isArray(parsed.users)) {
           return {
@@ -535,18 +543,27 @@ class MarketplaceStore {
     firebaseUid: string;
     email: string;
     displayName: string;
+    emailVerified?: boolean;
   }): { user: UserPublic; isNew: boolean } {
     const existingByUid = this.db.users.find((u) => u.firebaseUid === params.firebaseUid);
     if (existingByUid) return { user: this.toPublicUser(existingByUid), isNew: false };
 
     const existingByEmail = this.findUserByEmailOrUsername(params.email);
     if (existingByEmail) {
-      existingByEmail.firebaseUid = params.firebaseUid;
-      this.scheduleSave();
-      return { user: this.toPublicUser(existingByEmail), isNew: false };
+      if (params.emailVerified) {
+        existingByEmail.firebaseUid = params.firebaseUid;
+        this.scheduleSave();
+        return { user: this.toPublicUser(existingByEmail), isNew: false };
+      }
+      // Do not link unverified tokens onto an existing account with a different UID
+      if (!existingByEmail.firebaseUid || existingByEmail.firebaseUid === params.firebaseUid) {
+        return { user: this.toPublicUser(existingByEmail), isNew: false };
+      }
     }
 
+    const deterministicUid = params.firebaseUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
     const created = this.createUser({
+      fixedId: deterministicUid ? `fb-${deterministicUid}` : undefined,
       displayName: params.displayName,
       email: params.email,
       passwordHash: `fb:${crypto.randomBytes(24).toString('hex')}`,
@@ -678,6 +695,7 @@ class MarketplaceStore {
   }
 
   public createUser(params: {
+    fixedId?: string;
     displayName: string;
     email: string;
     passwordHash: string;
@@ -705,7 +723,7 @@ class MarketplaceStore {
 
     const nowTs = Date.now();
     const newUser: StoredUser = {
-      id: `user-${crypto.randomUUID().slice(0, 8)}`,
+      id: params.fixedId || `user-${crypto.randomUUID().slice(0, 8)}`,
       username: `${baseUsername}.${suffix}`,
       displayName: cleanName,
       email: params.email.trim().toLowerCase(),

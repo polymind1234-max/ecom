@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { verifyFirebaseIdToken } from './security.ts';
+import { store } from './store.ts';
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -78,22 +80,82 @@ export function extractBearerToken(authHeader: string | undefined): string | nul
   return token;
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req.headers.authorization);
-  const payload = token ? verifySessionToken(token) : null;
-  if (!payload) {
-    res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
-    return;
+async function resolveAuthenticatedUserId(req: Request): Promise<string | null> {
+  const bearerToken = extractBearerToken(req.headers.authorization);
+  if (bearerToken) {
+    const payload = verifySessionToken(bearerToken);
+    if (payload && store.findUserById(payload.userId)) {
+      return payload.userId;
+    }
+    if (bearerToken.split('.').length === 3) {
+      const verified = await verifyFirebaseIdToken(bearerToken);
+      if (verified) {
+        const existingByUid = store.findUserByFirebaseUid(verified.uid);
+        if (existingByUid) return existingByUid.id;
+        if (verified.emailVerified || verified.signInProvider === 'password') {
+          const { user } = store.findOrCreateFirebaseUser({
+            firebaseUid: verified.uid,
+            email: verified.email,
+            displayName: verified.displayName,
+            emailVerified: verified.emailVerified,
+          });
+          return user.id;
+        }
+      }
+    }
   }
-  req.userId = payload.userId;
-  next();
+
+  const fbHeader = req.headers['x-firebase-token'];
+  if (typeof fbHeader === 'string' && fbHeader.split('.').length === 3) {
+    const verified = await verifyFirebaseIdToken(fbHeader);
+    if (verified) {
+      const existingByUid = store.findUserByFirebaseUid(verified.uid);
+      if (existingByUid) return existingByUid.id;
+      if (verified.emailVerified || verified.signInProvider === 'password') {
+        const { user } = store.findOrCreateFirebaseUser({
+          firebaseUid: verified.uid,
+          email: verified.email,
+          displayName: verified.displayName,
+          emailVerified: verified.emailVerified,
+        });
+        return user.id;
+      }
+    }
+  }
+
+  return null;
 }
 
-export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req.headers.authorization);
-  const payload = token ? verifySessionToken(token) : null;
-  if (payload) {
-    req.userId = payload.userId;
+export async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const userId = await resolveAuthenticatedUserId(req);
+    if (!userId) {
+      res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
+      return;
+    }
+    req.userId = userId;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
+  }
+}
+
+export async function optionalAuth(
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const userId = await resolveAuthenticatedUserId(req);
+    if (userId) {
+      req.userId = userId;
+    }
+  } catch {
+    // Non-blocking optional auth
   }
   next();
 }

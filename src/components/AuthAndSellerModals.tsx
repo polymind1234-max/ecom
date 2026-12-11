@@ -1,6 +1,6 @@
 import { Bell, ChevronDown, ChevronUp, FileCheck2, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { signInWithGooglePopup } from '../firebase';
+import { getCurrentFirebaseIdToken, signInWithGooglePopup } from '../firebase';
 import {
   ECOM_TERMS_VERSION,
   ECOM_USER_AGREEMENT_SECTIONS,
@@ -157,15 +157,33 @@ export function AuthModal({
     setBusy(true);
     setError(null);
     try {
-      const { idToken } = await signInWithGooglePopup();
+      // If user just returned from Google redirect or reloaded and needed to accept terms, reuse active Firebase user
+      if (authReason && authReason.toLowerCase().includes('user agreement')) {
+        const existingIdToken = await getCurrentFirebaseIdToken(true);
+        if (existingIdToken) {
+          const existingRes = await onFirebaseLogin(existingIdToken, true, ECOM_TERMS_VERSION);
+          if (existingRes.ok) {
+            onClose();
+            return;
+          }
+        }
+      }
+      const { idToken, redirected } = await signInWithGooglePopup({ termsAccepted: true });
+      if (redirected || !idToken) {
+        return;
+      }
       const res = await onFirebaseLogin(idToken, true, ECOM_TERMS_VERSION);
       if (res.ok) {
         onClose();
       } else {
         setError(res.error || 'Could not sign in with Google.');
       }
-    } catch {
-      setError('Google sign-in was cancelled or blocked by your browser.');
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Google sign-in was cancelled or blocked by your browser.'
+      );
     } finally {
       setBusy(false);
     }

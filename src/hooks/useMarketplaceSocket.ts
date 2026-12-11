@@ -32,6 +32,8 @@ export function useMarketplaceSocket({ token, onEvent }: UseMarketplaceSocketOpt
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
     let retryMs = 800;
+    let everOpened = false;
+    let consecutiveFailures = 0;
 
     function connect() {
       if (closedByCleanup) return;
@@ -42,6 +44,8 @@ export function useMarketplaceSocket({ token, onEvent }: UseMarketplaceSocketOpt
       wsRef.current = ws;
 
       ws.onopen = () => {
+        everOpened = true;
+        consecutiveFailures = 0;
         setStatus('connected');
         retryMs = 800;
         if (tokenRef.current) {
@@ -65,7 +69,12 @@ export function useMarketplaceSocket({ token, onEvent }: UseMarketplaceSocketOpt
 
       ws.onclose = () => {
         if (closedByCleanup) return;
+        consecutiveFailures += 1;
         setStatus('reconnecting');
+        // On serverless hosts (e.g. Vercel) where /ws upgrades are unsupported, avoid endless reconnect loops
+        if (!everOpened && consecutiveFailures >= 2) {
+          return;
+        }
         if (reconnectTimer) window.clearTimeout(reconnectTimer);
         reconnectTimer = window.setTimeout(() => {
           retryMs = Math.min(8000, Math.round(retryMs * 1.5));

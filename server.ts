@@ -106,6 +106,7 @@ const VALID_CONDITIONS: ItemCondition[] = [
   'Vintage',
 ];
 
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const PORT = 3000;
 const app = express();
 app.disable('x-powered-by');
@@ -132,7 +133,9 @@ const readLimiter = createRateLimiter({
   maxRequests: 600,
 });
 
-const UPLOAD_DIR = path.resolve(process.cwd(), 'data', 'uploads');
+const UPLOAD_DIR = IS_VERCEL
+  ? path.join('/tmp', 'ecom-data', 'uploads')
+  : path.resolve(process.cwd(), 'data', 'uploads');
 
 function ensureUploadDir(): void {
   if (!fs.existsSync(UPLOAD_DIR)) {
@@ -300,15 +303,18 @@ interface ClientSocket extends WebSocket {
 const MAX_WS_PER_IP = 30;
 const wsConnectionsByIp = new Map<string, number>();
 
-const server = http.createServer(app);
-const wss = new WebSocketServer({
-  server,
-  path: '/ws',
-  maxPayload: 64 * 1024,
-});
+const server = IS_VERCEL ? null : http.createServer(app);
+const wss = server
+  ? new WebSocketServer({
+      server,
+      path: '/ws',
+      maxPayload: 64 * 1024,
+    })
+  : null;
 
 function computeViewerCounts(): Record<string, number> {
   const counts: Record<string, number> = {};
+  if (!wss) return counts;
   for (const client of wss.clients) {
     const c = client as ClientSocket;
     if (c.readyState === WebSocket.OPEN && c.viewingListingId) {
@@ -325,6 +331,7 @@ function sendJson(ws: WebSocket, event: WsServerEvent): void {
 }
 
 function broadcast(event: WsServerEvent): void {
+  if (!wss) return;
   const raw = JSON.stringify(event);
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 1024 * 1024) {
@@ -334,6 +341,7 @@ function broadcast(event: WsServerEvent): void {
 }
 
 function sendToUsers(userIds: string[], event: WsServerEvent): void {
+  if (!wss) return;
   const targets = new Set(userIds);
   const raw = JSON.stringify(event);
   for (const client of wss.clients) {
@@ -391,6 +399,7 @@ function dispatchWebPushToUsers(
 }
 
 function broadcastPresence(): void {
+  if (!wss) return;
   broadcast({
     type: 'presence:update',
     payload: { onlineCount: wss.clients.size },
@@ -398,6 +407,7 @@ function broadcastPresence(): void {
 }
 
 function broadcastViewerCount(listingId: string): void {
+  if (!wss) return;
   const counts = computeViewerCounts();
   broadcast({
     type: 'listing:viewers',
@@ -405,7 +415,7 @@ function broadcastViewerCount(listingId: string): void {
   });
 }
 
-wss.on('connection', (ws: ClientSocket, req) => {
+wss?.on('connection', (ws: ClientSocket, req) => {
   const fwd = req.headers['x-forwarded-for'];
   const ip =
     typeof fwd === 'string' && fwd.trim()
@@ -434,7 +444,7 @@ wss.on('connection', (ws: ClientSocket, req) => {
       listings: initPage.listings,
       totalActiveCount,
       categoryCounts: initPage.categoryCounts,
-      onlineCount: wss.clients.size,
+      onlineCount: wss ? wss.clients.size : 0,
       treasury: store.getTreasury(),
       viewerCounts: computeViewerCounts(),
       serverTime: Date.now(),
@@ -537,32 +547,36 @@ wss.on('connection', (ws: ClientSocket, req) => {
   });
 });
 
-const heartbeatInterval = setInterval(() => {
-  for (const client of wss.clients) {
-    const c = client as ClientSocket;
-    if (c.isAlive === false) {
-      c.terminate();
-      continue;
+if (wss) {
+  const heartbeatInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      const c = client as ClientSocket;
+      if (c.isAlive === false) {
+        c.terminate();
+        continue;
+      }
+      c.isAlive = false;
+      c.ping();
     }
-    c.isAlive = false;
-    c.ping();
-  }
-}, 25000);
+  }, 25000);
+  heartbeatInterval.unref();
 
-const auctionInterval = setInterval(() => {
-  const ended = store.expireDueAuctions();
-  if (ended.length > 0) {
-    const categoryCounts = store.getCategoryCounts();
-    for (const lst of ended) {
-      broadcast({ type: 'auction:ended', payload: { listing: lst, categoryCounts } });
+  const auctionInterval = setInterval(() => {
+    const ended = store.expireDueAuctions();
+    if (ended.length > 0) {
+      const categoryCounts = store.getCategoryCounts();
+      for (const lst of ended) {
+        broadcast({ type: 'auction:ended', payload: { listing: lst, categoryCounts } });
+      }
     }
-  }
-}, 2000);
+  }, 2000);
+  auctionInterval.unref();
 
-wss.on('close', () => {
-  clearInterval(heartbeatInterval);
-  clearInterval(auctionInterval);
-});
+  wss.on('close', () => {
+    clearInterval(heartbeatInterval);
+    clearInterval(auctionInterval);
+  });
+}
 
 function isSafeMediaRef(url: string): boolean {
   if (typeof url !== 'string') return false;
@@ -585,7 +599,12 @@ function isSafeMediaRef(url: string): boolean {
 // --- API Routes ---
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, serverTime: Date.now(), clients: wss.clients.size });
+  res.json({
+    ok: true,
+    serverTime: Date.now(),
+    clients: wss ? wss.clients.size : 0,
+    serverless: IS_VERCEL,
+  });
 });
 
 app.get('/api/treasury', readLimiter, (_req, res) => {
@@ -708,13 +727,25 @@ app.post('/api/auth/firebase', authLimiter, async (req, res) => {
     return;
   }
   const verified = await verifyFirebaseIdToken(idToken);
-  if (!verified || !verified.emailVerified) {
-    res.status(401).json({ error: 'Could not verify Google account sign-in.' });
+  if (!verified) {
+    res.status(401).json({
+      error: 'Could not verify your Firebase sign-in token. Please try signing in again.',
+    });
+    return;
+  }
+  const existingByUid = store.findUserByFirebaseUid(verified.uid);
+  const canAuthenticate =
+    verified.emailVerified ||
+    (verified.signInProvider === 'password' && (Boolean(existingByUid) || termsAccepted === true));
+  if (!canAuthenticate) {
+    res.status(401).json({
+      error: 'Your Google or Firebase account email must be verified before signing in.',
+    });
     return;
   }
   const existingUser =
-    store.findUserByFirebaseUid(verified.uid) ||
-    store.findUserByEmailOrUsername(verified.email);
+    existingByUid ||
+    (verified.emailVerified ? store.findUserByEmailOrUsername(verified.email) : undefined);
   const alreadyAcceptedTerms = Boolean(existingUser?.termsAcceptedVersion);
   if (termsAccepted !== true && !alreadyAcceptedTerms) {
     res.status(400).json({
@@ -727,6 +758,7 @@ app.post('/api/auth/firebase', authLimiter, async (req, res) => {
     firebaseUid: verified.uid,
     email: verified.email,
     displayName: verified.displayName,
+    emailVerified: verified.emailVerified,
   });
   if (termsAccepted === true) {
     store.recordTermsAcceptance(
@@ -742,7 +774,8 @@ app.post('/api/auth/firebase', authLimiter, async (req, res) => {
       ? store.toPublicUser(refreshed)
       : user
     : store.recordUserLogin(user.id) || (refreshed ? store.toPublicUser(refreshed) : user);
-  const token = signSessionToken(updatedUser.id);
+  const useFirebaseBearerToken = IS_VERCEL && !process.env.SESSION_SECRET;
+  const token = useFirebaseBearerToken ? idToken : signSessionToken(updatedUser.id);
   let notifications: EmailNotificationLogEntry[] = [];
   if (isNew) {
     const entries = await sendSignupWelcomeNotifications(updatedUser);
@@ -751,6 +784,7 @@ app.post('/api/auth/firebase', authLimiter, async (req, res) => {
   }
   res.json({
     token,
+    useFirebaseBearerToken,
     user: updatedUser,
     isNew,
     emailNotification: notifications[0] || null,
@@ -1013,7 +1047,7 @@ app.post('/api/shops/:sellerId/follow', writeLimiter, requireAuth, (req: Authent
     type: 'storefront:follow_updated',
     payload: {
       sellerId: result.sellerId,
-      followerId: req.userId!,
+      actorId: req.userId!,
       isFollowing: result.isFollowing,
       followerCount: result.followerCount,
     },
@@ -3410,9 +3444,14 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
+  server?.listen(PORT, '0.0.0.0', () => {
     console.log(`ecom real-time server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+if (!IS_VERCEL) {
+  void startServer();
+}
+
+export { app };
+export default app;
